@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, 'day-**']
   pull_request:
 permissions:
   contents: read
@@ -21,3 +21,38 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm pack --dry-run
+
+  # Round trip against a real InfluxDB 1.x: write line protocol, export, read
+  # the Parquet back and compare every value.
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        influxdb: ['1.8', '1.7']
+    services:
+      influxdb:
+        image: influxdb:${{ matrix.influxdb }}
+        ports:
+          - 8086:8086
+    env:
+      INFLUX_TEST_URL: http://127.0.0.1:8086
+      INFLUX_TEST_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Wait for InfluxDB
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8086/ping; then exit 0; fi
+            sleep 1
+          done
+          echo "InfluxDB did not start" >&2
+          exit 1
+      - run: npm run test:integration

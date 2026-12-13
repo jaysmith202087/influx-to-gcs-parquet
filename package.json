@@ -26,6 +26,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:integration": "vitest run test/integration",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
