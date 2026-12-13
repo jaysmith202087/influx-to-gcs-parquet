@@ -30,7 +30,7 @@ One item per day, in order. Each day: do the item, add or extend tests, keep `np
 - [ ] **Day 18** Compression choices (ZSTD, GZIP), dictionary and page-size tuning, sort order metadata.
 - [ ] **Day 19** Adaptive windows: split a window automatically when it is too large, merge tiny ones.
 - [ ] **Day 20** Faster JSON path for big responses (avoid per-value reviver when a measurement has no integer fields).
-- [ ] **Day 21** Optional CSV/line-protocol-free "TSM file" source by reusing `tsm-as-json` for offline shards (design note first).
+- [ ] **Day 21** Optional offline source: read TSM shard files directly by reusing `tsm-as-json` (design note first).
 
 ## Week 4 — usable by other people
 
