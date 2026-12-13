@@ -1,0 +1,45 @@
+# 30-day roadmap (Dec 13, 2026 – Jan 11, 2027)
+
+One item per day, in order. Each day: do the item, add or extend tests, keep `npm test` green, update the README and CHANGELOG, tick the box, commit.
+
+## Week 1 — correct against a real server
+
+- [x] **Day 1 (Dec 13)** Working core: streaming InfluxQL client, Parquet writer, GCS + local destinations, checkpoints, CLI, tests against a simulated server.
+- [ ] **Day 2** Integration test against real InfluxDB 1.8 (Docker service in GitHub Actions): write line protocol, export, read back, compare.
+- [ ] **Day 3** Fix whatever Day 2 finds. Verify behaviour for missing tags, field/tag name clashes, special characters in names, empty windows.
+- [ ] **Day 4** Field type conflicts across shards: detect them, document, add option to cast (`field::integer`) or emit one column per type.
+- [ ] **Day 5** Retries with backoff for InfluxDB requests and GCS uploads; request timeouts; clear error messages.
+- [ ] **Day 6** Integration test against the GCS emulator (fake-gcs-server) in CI.
+- [ ] **Day 7** Publish `0.1.x` to npm with provenance from a GitHub Actions release workflow. Add CHANGELOG.
+
+## Week 2 — fit real InfluxDB 1.x deployments
+
+- [ ] **Day 8** Compatibility matrix: InfluxDB 1.0–1.8 quirks, InfluxDB Enterprise, plus 1.x-compatible servers (VictoriaMetrics InfluxQL is out of scope; note it).
+- [ ] **Day 9** Auth options: Basic, `Authorization: Token user:pass` (1.8), JWT bearer, query-string credentials; custom CA / self-signed TLS.
+- [ ] **Day 10** Multiple retention policies and "all databases" mode.
+- [ ] **Day 11** Measurement selection by regex / include / exclude lists; tag filters (`--where`).
+- [ ] **Day 12** Late-arriving data: `--lookback` re-exports the last N windows and replaces their files atomically.
+- [ ] **Day 13** Follow mode: keep running and export each window shortly after it closes.
+- [ ] **Day 14** Schema drift: when fields or tags appear mid-export, start a new file with the wider schema; record schema in file metadata.
+
+## Week 3 — speed and scale
+
+- [ ] **Day 15** Benchmarks (rows/s, peak memory) with a generator script; record a baseline in the repo.
+- [ ] **Day 16** Parallel export across measurements and windows with a concurrency limit.
+- [ ] **Day 17** High-cardinality measurements: verify `GROUP BY *` memory on InfluxDB's side; add per-series or time-slice fallback.
+- [ ] **Day 18** Compression choices (ZSTD, GZIP), dictionary and page-size tuning, sort order metadata.
+- [ ] **Day 19** Adaptive windows: split a window automatically when it is too large, merge tiny ones.
+- [ ] **Day 20** Faster JSON path for big responses (avoid per-value reviver when a measurement has no integer fields).
+- [ ] **Day 21** Optional CSV/line-protocol-free "TSM file" source by reusing `tsm-as-json` for offline shards (design note first).
+
+## Week 4 — usable by other people
+
+- [ ] **Day 22** Verify output loads in BigQuery, DuckDB, Spark and pandas; add copy-paste load commands (BigQuery external table with Hive partitioning).
+- [ ] **Day 23** Manifest file per run (files, row counts, time range, checksums) and a `verify` command that compares row counts with InfluxDB.
+- [ ] **Day 24** Config file support (`influx-to-gcs-parquet.config.json`) and environment-variable docs.
+- [ ] **Day 25** Dockerfile and examples: cron, Kubernetes CronJob, Cloud Run job.
+- [ ] **Day 26** Other destinations behind the same `Destination` interface (S3, Azure) as optional add-ons — keep GCS the default.
+- [ ] **Day 27** Security pass: dependency audit, least-privilege IAM guide, no credentials in logs, `SECURITY.md`.
+- [ ] **Day 28** API docs (TypeDoc), typed events, stable public surface review.
+- [ ] **Day 29** Full dry run on a large realistic dataset; fix findings.
+- [ ] **Day 30 (Jan 11)** Release `1.0.0`; write the announcement README section and migration notes.

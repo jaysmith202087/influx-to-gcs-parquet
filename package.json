@@ -1,0 +1,59 @@
+{
+  "name": "influx-to-gcs-parquet",
+  "version": "0.1.0",
+  "description": "Stream complete rows out of InfluxDB 1.x (InfluxQL HTTP API) into Parquet files on Google Cloud Storage, with bounded memory.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "influx-to-gcs-parquet": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "influxdb",
+    "influxdb1",
+    "influxql",
+    "parquet",
+    "gcs",
+    "google-cloud-storage",
+    "export",
+    "backup",
+    "etl",
+    "bigquery"
+  ],
+  "author": "Jared Smith",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jaysmith202087/influx-to-gcs-parquet.git"
+  },
+  "dependencies": {
+    "@google-cloud/storage": "^9.0.0",
+    "hyparquet-writer": "^0.18.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "hyparquet": "^1.35.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
