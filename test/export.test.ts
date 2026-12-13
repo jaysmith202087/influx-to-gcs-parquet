@@ -180,6 +180,20 @@ describe('exportToParquet', () => {
       await secured.close()
     }
   })
+
+  it('fails for a database that does not exist instead of exporting nothing', async () => {
+    // Real InfluxDB answers SHOW MEASUREMENTS on a missing database with an empty result.
+    const attempt = (url: string) =>
+      exportToParquet({ influx: { url, database: 'typo' }, destination: new LocalDestination(dir), to: new Date(Date.UTC(2024, 0, 3)) })
+    await expect(attempt(influx.url)).rejects.toThrow(/database not found: typo/)
+    // A user who may not run SHOW DATABASES still gets an export.
+    const locked = await startMockInflux({ cpu }, undefined, { denyShowDatabases: true })
+    try {
+      expect((await attempt(locked.url)).rows).toBe(5000)
+    } finally {
+      await locked.close()
+    }
+  })
 })
 
 describe('helpers', () => {

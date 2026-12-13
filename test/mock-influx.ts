@@ -31,7 +31,11 @@ function stringify(value: unknown): string {
  * the statements this package sends, and answers in the same chunked JSON
  * shape as the real server.
  */
-export async function startMockInflux(measurements: Record<string, MockMeasurement>, auth?: string) {
+export async function startMockInflux(
+  measurements: Record<string, MockMeasurement>,
+  auth?: string,
+  options: { denyShowDatabases?: boolean } = {},
+) {
   const queries: string[] = []
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
@@ -49,7 +53,10 @@ export async function startMockInflux(measurements: Record<string, MockMeasureme
     const name = /FROM (?:"[^"]*"\.)?"((?:[^"\\]|\\.)*)"/.exec(q)?.[1]?.replace(/\\(.)/g, '$1')
     const m = name === undefined ? undefined : measurements[name]
 
-    if (q === 'SHOW MEASUREMENTS') {
+    if (q === 'SHOW DATABASES') {
+      if (options.denyShowDatabases) lines.push('{"results":[{"statement_id":0,"error":"not authorized"}]}\n')
+      else emit([{ name: 'databases', columns: ['name'], values: [['_internal'], ['db']] }])
+    } else if (q === 'SHOW MEASUREMENTS') {
       emit([{ name: 'measurements', columns: ['name'], values: Object.keys(measurements).map((n) => [n]) }])
     } else if (q.startsWith('SHOW FIELD KEYS')) {
       emit(m && [{ name, columns: ['fieldKey', 'fieldType'], values: Object.entries(m.fieldTypes) }])

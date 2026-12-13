@@ -1,5 +1,5 @@
 import type { Destination } from './destination.js'
-import { InfluxClient, type InfluxConnection, type MeasurementSchema } from './influx.js'
+import { InfluxClient, InfluxError, type InfluxConnection, type MeasurementSchema } from './influx.js'
 import { ParquetFile, RowBuffer, parquetSchema, planColumns, type TimestampUnit } from './parquet.js'
 
 const NS_PER_MS = 1_000_000n
@@ -96,6 +96,9 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
   const unit = options.timestampUnit ?? 'nanos'
   const { destination } = options
   const base = joinPath(options.prefix ?? '', safeSegment(options.influx.database))
+  if ((await client.databaseExists()) === false) {
+    throw new InfluxError(`database not found: ${options.influx.database}`)
+  }
   const measurements = options.measurements?.length ? options.measurements : await client.listMeasurements()
   const result: ExportResult = { rows: 0, bytes: 0, files: [] }
 

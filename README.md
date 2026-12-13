@@ -10,7 +10,7 @@ InfluxDB 1.x has no plugin system, so this runs beside the database: it reads th
 - **Resumable** – a small checkpoint per measurement lets the next run continue where the last one finished.
 - **No partial files** – a GCS object appears only when its upload completes.
 
-> Status: early (0.1). Tested against a simulated InfluxDB 1.x API; see [ROADMAP.md](ROADMAP.md) for what is still to be verified against a real server.
+> Status: early (0.1). Every push is tested against real InfluxDB 1.8 and 1.7 servers (write, export, read the Parquet back, compare every value). See [ROADMAP.md](ROADMAP.md) for what is planned and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is not verified yet.
 
 ## Install
 
@@ -92,6 +92,7 @@ with `chunked=true`, so InfluxDB streams the answer. The schema comes from `SHOW
 - Fields or tags added after an export starts appear from the next run.
 - Points written late into a window that was already exported are not picked up; re-export that window with `--from` / `--to`.
 - Measurements are exported one at a time.
+- A database that does not exist is an error (`database not found`). The check uses `SHOW DATABASES`; if your user may not run it, the check is skipped and a mistyped database name exports nothing.
 
 ## Development
 
@@ -100,6 +101,18 @@ npm install
 npm test        # runs against a simulated InfluxDB and reads the Parquet back
 npm run build
 ```
+
+### Tests against a real InfluxDB
+
+`test/integration` writes line protocol to a real InfluxDB 1.x, exports it and compares the Parquet with what was written. The tests skip themselves unless a server is reachable:
+
+```sh
+docker run -d --name influx18 -p 8086:8086 influxdb:1.8
+npm run build                                   # the CLI test uses dist/
+INFLUX_TEST_URL=http://127.0.0.1:8086 npm run test:integration
+```
+
+Each run creates its own `i2p_*` databases and drops them at the end. Set `INFLUX_TEST_USERNAME` / `INFLUX_TEST_PASSWORD` for a server with authentication (the user must be allowed to create databases), and `INFLUX_TEST_REQUIRED=1` to fail instead of skip when the server cannot be reached. GitHub Actions runs them against `influxdb:1.8` and `influxdb:1.7`.
 
 ## License
 

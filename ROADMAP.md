@@ -1,11 +1,12 @@
 # 30-day roadmap (Dec 13, 2026 – Jan 11, 2027)
 
-One item per day, in order. Each day: do the item, add or extend tests, keep `npm test` green, update the README and CHANGELOG, tick the box, commit.
+One item per day, in order. Each day: do the item, add or extend tests, keep `npm test` green, update the README and CHANGELOG, tick the box, commit. Open problems go in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## Week 1 — correct against a real server
 
 - [x] **Day 1 (Dec 13)** Working core: streaming InfluxQL client, Parquet writer, GCS + local destinations, checkpoints, CLI, tests against a simulated server.
-- [ ] **Day 2** Integration test against real InfluxDB 1.8 (Docker service in GitHub Actions): write line protocol, export, read back, compare.
+- [x] **Day 2 (Dec 13)** Integration test against real InfluxDB 1.8 (Docker service in GitHub Actions): write line protocol, export, read back, compare.
+  - Done: `test/integration/influx-real.test.ts` (9 tests) passes in CI on 1.8.10 and 1.7.11 (1.7 added to the matrix as a cheap extra). Found and fixed: a missing database exported nothing without an error. Decisions: tests skip locally unless `INFLUX_TEST_URL` is reachable; CI also runs on `day-**` branches so real-server work can be proven before it reaches main. Follow-ups for Day 3 are in KNOWN_ISSUES.md.
 - [ ] **Day 3** Fix whatever Day 2 finds. Verify behaviour for missing tags, field/tag name clashes, special characters in names, empty windows.
 - [ ] **Day 4** Field type conflicts across shards: detect them, document, add option to cast (`field::integer`) or emit one column per type.
 - [ ] **Day 5** Retries with backoff for InfluxDB requests and GCS uploads; request timeouts; clear error messages.

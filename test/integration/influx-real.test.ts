@@ -199,6 +199,8 @@ describe.skipIf(!reachable)(`real InfluxDB (${serverVersion ?? 'not reachable'})
     })
     expect(await client.edgeTime('cpu', 'first')).toBe(T0 + 1n)
     expect(await client.edgeTime('cpu', 'last')).toBe(cpu.at(-1)!.time)
+    expect(await client.databaseExists()).toBe(true)
+    expect(await new InfluxClient(conn(`i2p_missing_${run}`)).databaseExists()).toBe(false)
   })
 
   it('exports every row exactly: tags, all field types, int64 and nanoseconds', async () => {
@@ -323,6 +325,10 @@ describe.skipIf(!reachable)(`real InfluxDB (${serverVersion ?? 'not reachable'})
     })
     await expect(attempt).rejects.toThrow(InfluxError)
     await expect(attempt).rejects.toThrow(/database not found/i)
+    // Naming measurements must not get past the check either.
+    await expect(
+      exportToParquet({ influx: conn(`i2p_missing_${run}`), destination: new LocalDestination(freshDir()), measurements: ['cpu'], to: day(5) }),
+    ).rejects.toThrow(/database not found/i)
   })
 
   // Needs `npm run build` first; the CI integration job builds before testing.

@@ -137,6 +137,23 @@ export class InfluxClient {
     return out
   }
 
+  /**
+   * Whether the database exists. InfluxDB answers queries against a missing
+   * database with an empty result rather than an error, so a mistyped name
+   * would otherwise look like a database with nothing in it.
+   * Returns null when the server will not say (SHOW DATABASES refused).
+   */
+  async databaseExists(): Promise<boolean | null> {
+    let series: InfluxSeries[]
+    try {
+      series = await this.queryAll('SHOW DATABASES')
+    } catch (err) {
+      if (err instanceof InfluxError) return null
+      throw err
+    }
+    return series.some((s) => s.values.some((v) => v[0] === this.conn.database))
+  }
+
   async listMeasurements(): Promise<string[]> {
     const series = await this.queryAll('SHOW MEASUREMENTS')
     return series.flatMap((s) => s.values.map((v) => String(v[0])))
