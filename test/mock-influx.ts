@@ -34,7 +34,7 @@ function stringify(value: unknown): string {
 export async function startMockInflux(
   measurements: Record<string, MockMeasurement>,
   auth?: string,
-  options: { denyShowDatabases?: boolean } = {},
+  options: { denyShowDatabases?: boolean; retentionPolicies?: string[]; denyShowRetentionPolicies?: boolean } = {},
 ) {
   const queries: string[] = []
   const server: Server = createServer((req, res) => {
@@ -50,12 +50,23 @@ export async function startMockInflux(
     const lines: string[] = []
     const emit = (series: unknown[] | undefined) =>
       lines.push(stringify({ results: [{ statement_id: 0, series }] }) + '\n')
-    const name = /FROM (?:"[^"]*"\.)?"((?:[^"\\]|\\.)*)"/.exec(q)?.[1]?.replace(/\\(.)/g, '$1')
+    const name = /FROM (?:"[^"]*"\.)?"((?:[^"\\]|\\.)*)"/.exec(q)?.[1]?.replace(/\\(.)/g, (_, c: string) => (c === 'n' ? '\n' : c))
     const m = name === undefined ? undefined : measurements[name]
 
     if (q === 'SHOW DATABASES') {
       if (options.denyShowDatabases) lines.push('{"results":[{"statement_id":0,"error":"not authorized"}]}\n')
       else emit([{ name: 'databases', columns: ['name'], values: [['_internal'], ['db']] }])
+    } else if (q.startsWith('SHOW RETENTION POLICIES ON ')) {
+      if (options.denyShowRetentionPolicies) lines.push('{"results":[{"statement_id":0,"error":"not authorized"}]}\n')
+      else {
+        const policies = options.retentionPolicies ?? ['autogen']
+        emit([
+          {
+            columns: ['name', 'duration', 'shardGroupDuration', 'replicaN', 'default'],
+            values: policies.map((rp, i) => [rp, '0s', '168h0m0s', 1, i === 0]),
+          },
+        ])
+      }
     } else if (q === 'SHOW MEASUREMENTS') {
       emit([{ name: 'measurements', columns: ['name'], values: Object.keys(measurements).map((n) => [n]) }])
     } else if (q.startsWith('SHOW FIELD KEYS')) {

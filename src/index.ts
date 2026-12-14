@@ -1,4 +1,4 @@
-export { exportToParquet, parseWindow } from './export.js'
+export { exportToParquet, parseWindow, safeSegment } from './export.js'
 export type { ExportOptions, ExportResult, ExportedFile, ProgressEvent } from './export.js'
 export { GcsDestination, LocalDestination } from './destination.js'
 export type { Destination, GcsDestinationOptions, ObjectSink } from './destination.js'

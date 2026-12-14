@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from 'hyparquet'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { InfluxClient, LocalDestination, exportToParquet, parseWindow, planColumns, quoteIdent } from '../src/index.js'
+import { InfluxClient, LocalDestination, exportToParquet, parseWindow, planColumns, quoteIdent, safeSegment } from '../src/index.js'
 import { parseLossless } from '../src/influx.js'
 import { startMockInflux, type MockMeasurement, type Point } from './mock-influx.js'
 
@@ -128,7 +128,7 @@ describe('exportToParquet', () => {
       })
     const first = await run(new Date(Date.UTC(2024, 0, 2)))
     expect(first.rows).toBe(2501) // one day of cpu plus the single odd-name point
-    expect(first.files.some((f) => f.path.startsWith('db/odd__name__x/'))).toBe(true)
+    expect(first.files.some((f) => f.path.startsWith(`db/${safeSegment('odd "name"/x')}/`))).toBe(true)
     influx.queries.length = 0
     const second = await run(new Date(Date.UTC(2024, 0, 3)))
     expect(second.rows).toBe(2500)
@@ -202,6 +202,21 @@ describe('helpers', () => {
   })
   it('quotes identifiers', () => {
     expect(quoteIdent('a"b\\c')).toBe('"a\\"b\\\\c"')
+    // A raw line break inside quotes is an InfluxQL syntax error.
+    expect(quoteIdent('two\nlines')).toBe('"two\\nlines"')
+  })
+  it('makes path segments that are safe and never shared by two names', () => {
+    for (const plain of ['cpu', 'disk.io', 'a_b', 'k=v', 'x-1', '.hidden']) expect(safeSegment(plain)).toBe(plain)
+    expect(safeSegment('a/b')).toMatch(/^a_b-[0-9a-f]{8}$/)
+    const names = ['a/b', 'a b', 'a_b', 'a\\b', 'A_B', 'a_b ', '', '.', '..', '...', '../etc', 'ü', 'ö', 'x'.repeat(300), 'x'.repeat(301)]
+    const segments = names.map(safeSegment)
+    expect(new Set(segments).size).toBe(names.length)
+    for (const segment of segments) {
+      expect(segment).toMatch(/^[A-Za-z0-9._=-]+$/)
+      expect(segment).not.toMatch(/^\.+$/)
+      expect(segment.length).toBeLessThanOrEqual(129)
+    }
+    expect(safeSegment('a/b')).toBe(safeSegment('a/b'))
   })
   it('renames fields that clash with tags', () => {
     const cols = planColumns({ measurement: 'm', tags: ['host'], fields: [{ name: 'host', type: 'string' }, { name: 'time', type: 'float' }] })

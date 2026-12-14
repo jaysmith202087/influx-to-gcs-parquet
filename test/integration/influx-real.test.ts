@@ -2,9 +2,8 @@
  * Integration tests against a real InfluxDB 1.x server.
  *
  * They run when INFLUX_TEST_URL points at a reachable server (CI starts
- * influxdb:1.8 as a service container) and skip themselves otherwise.
- * With INFLUX_TEST_REQUIRED=1 an unreachable server is a failure, so CI can
- * never pass by silently skipping.
+ * influxdb:1.8 as a service container) and skip themselves otherwise; see
+ * helpers.ts.
  *
  * Each run creates its own databases and drops them afterwards.
  */
@@ -16,35 +15,22 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from 'hyparquet'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { InfluxClient, InfluxError, LocalDestination, exportToParquet, type ExportResult } from '../../src/index.js'
-import { toLineProtocol, type LpPoint } from '../line-protocol.js'
-
-const BASE = (process.env.INFLUX_TEST_URL ?? '').replace(/\/+$/, '')
-const REQUIRED = process.env.INFLUX_TEST_REQUIRED === '1'
-const USERNAME = process.env.INFLUX_TEST_USERNAME
-const PASSWORD = process.env.INFLUX_TEST_PASSWORD
-
-const authHeaders: Record<string, string> =
-  USERNAME === undefined ? {} : { authorization: `Basic ${Buffer.from(`${USERNAME}:${PASSWORD ?? ''}`).toString('base64')}` }
-
-async function ping(): Promise<string | null> {
-  if (!BASE) return null
-  // The container may still be starting; give it a little while.
-  const deadline = Date.now() + (REQUIRED ? 60_000 : 1_500)
-  for (;;) {
-    try {
-      const res = await fetch(`${BASE}/ping`, { headers: authHeaders, signal: AbortSignal.timeout(1_500) })
-      if (res.status === 204 || res.ok) return res.headers.get('x-influxdb-version') ?? 'unknown'
-    } catch {
-      // not up yet
-    }
-    if (Date.now() > deadline) return null
-    await new Promise((r) => setTimeout(r, 500))
-  }
-}
-
-const serverVersion = await ping()
-const reachable = serverVersion !== null
+import { InfluxClient, InfluxError, LocalDestination, exportToParquet } from '../../src/index.js'
+import type { LpPoint } from '../line-protocol.js'
+import {
+  BASE,
+  PASSWORD,
+  REQUIRED,
+  USERNAME,
+  conn,
+  expectRowsMatch,
+  influxql,
+  reachable,
+  readRaw,
+  run,
+  serverVersion,
+  writePoints,
+} from './helpers.js'
 
 const DAY_NS = 86_400_000_000_000n
 const NS_PER_MS = 1_000_000n
@@ -53,33 +39,8 @@ const day = (d: number) => new Date(Date.UTC(2024, 0, d))
 // Thursdays, so the two days of data below sit in two different shards.
 const T0 = BigInt(day(3).getTime()) * NS_PER_MS
 
-const run = `${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`
 const DB_MAIN = `i2p_main_${run}`
 const DB_STATE = `i2p_state_${run}`
-
-async function influxql(q: string, db?: string): Promise<void> {
-  const body = new URLSearchParams({ q })
-  if (db) body.set('db', db)
-  const res = await fetch(`${BASE}/query`, { method: 'POST', headers: authHeaders, body })
-  const text = await res.text()
-  if (!res.ok) throw new Error(`${q}: HTTP ${res.status} ${text}`)
-  const doc = JSON.parse(text) as { error?: string; results?: { error?: string }[] }
-  const error = doc.error ?? doc.results?.find((r) => r.error)?.error
-  if (error) throw new Error(`${q}: ${error}`)
-}
-
-async function writePoints(db: string, points: LpPoint[], rp?: string): Promise<void> {
-  const params = new URLSearchParams({ db, precision: 'ns' })
-  if (rp) params.set('rp', rp)
-  for (let i = 0; i < points.length; i += 5000) {
-    const res = await fetch(`${BASE}/write?${params}`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: toLineProtocol(points.slice(i, i + 5000)),
-    })
-    if (res.status !== 204) throw new Error(`write failed: HTTP ${res.status} ${await res.text()}`)
-  }
-}
 
 const FLOATS = [
   0.1 + 0.2,
@@ -132,32 +93,6 @@ function oddPoints(): LpPoint[] {
   }))
 }
 
-type Row = Record<string, unknown>
-
-async function readRaw(dir: string, result: ExportResult): Promise<Row[]> {
-  const rows: Row[] = []
-  for (const f of result.files) {
-    const file = await asyncBufferFromFile(join(dir, f.path))
-    // Keep the int64 time as a bigint so nanoseconds can be compared exactly.
-    rows.push(...(await parquetReadObjects({ file, utf8: true, parsers: { timestampFromNanoseconds: (v: bigint) => v } as never })))
-  }
-  return rows
-}
-
-/** Compare exported rows with the points that were written, value by value. */
-function expectRowsMatch(rows: Row[], points: LpPoint[], tagKeys: string[], fieldKeys: string[]) {
-  const key = (time: unknown, tags: Record<string, unknown>) => `${time}|${tagKeys.map((k) => tags[k] ?? '').join('|')}`
-  expect(rows.length).toBe(points.length)
-  const got = new Map(rows.map((r) => [key(r.time, r), r]))
-  expect(got.size).toBe(points.length)
-  for (const p of points) {
-    const row = got.get(key(p.time, p.tags))
-    expect(row, `row at ${p.time} ${JSON.stringify(p.tags)}`).toBeDefined()
-    for (const k of tagKeys) expect(row![k] ?? null, `tag ${k} at ${p.time}`).toBe(p.tags[k] ?? null)
-    for (const k of fieldKeys) expect(row![k] ?? null, `field ${k} at ${p.time}`).toBe(p.fields[k] ?? null)
-  }
-}
-
 describe('real InfluxDB availability', () => {
   it.skipIf(!REQUIRED)('is reachable when INFLUX_TEST_REQUIRED=1', () => {
     expect(reachable, `no InfluxDB answered at INFLUX_TEST_URL="${BASE}"`).toBe(true)
@@ -170,7 +105,6 @@ describe.skipIf(!reachable)(`real InfluxDB (${serverVersion ?? 'not reachable'})
   let dir: string
   let n = 0
   const freshDir = () => join(dir, String(n++))
-  const conn = (database: string) => ({ url: BASE, database, username: USERNAME, password: PASSWORD })
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'i2p-real-'))
