@@ -17,7 +17,7 @@ export const REQUIRED = process.env.INFLUX_TEST_REQUIRED === '1'
 export const USERNAME = process.env.INFLUX_TEST_USERNAME
 export const PASSWORD = process.env.INFLUX_TEST_PASSWORD
 
-const authHeaders: Record<string, string> =
+export const authHeaders: Record<string, string> =
   USERNAME === undefined ? {} : { authorization: `Basic ${Buffer.from(`${USERNAME}:${PASSWORD ?? ''}`).toString('base64')}` }
 
 async function ping(): Promise<string | null> {
@@ -43,15 +43,6 @@ export const reachable = serverVersion !== null
 export const run = `${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`
 
 export const conn = (database: string) => ({ url: BASE, database, username: USERNAME, password: PASSWORD })
-
-/** Run a query and return the raw response body, exactly as the server sent it. */
-export async function rawQuery(q: string, db?: string, rp?: string): Promise<string> {
-  const params = new URLSearchParams({ q, epoch: 'ns' })
-  if (db) params.set('db', db)
-  if (rp) params.set('rp', rp)
-  const res = await fetch(`${BASE}/query?${params}`, { headers: authHeaders })
-  return `HTTP ${res.status} ${(await res.text()).trim()}`
-}
 
 export async function influxql(q: string, db?: string): Promise<void> {
   const body = new URLSearchParams({ q })

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Destination } from './destination.js'
 import { InfluxClient, InfluxError, type InfluxConnection, type MeasurementSchema } from './influx.js'
-import { ParquetFile, RowBuffer, parquetSchema, planColumns, type TimestampUnit } from './parquet.js'
+import { ParquetFile, RowBuffer, floorDiv, parquetSchema, planColumns, type TimestampUnit } from './parquet.js'
 
 const NS_PER_MS = 1_000_000n
 const HOUR_MS = 3_600_000
@@ -90,7 +90,7 @@ function toNs(date: Date): bigint {
 }
 
 function toDate(ns: bigint): Date {
-  return new Date(Number(ns / NS_PER_MS))
+  return new Date(Number(floorDiv(ns, NS_PER_MS)))
 }
 
 /** Round down to a multiple of `windowNs` since the epoch (works for negatives). */

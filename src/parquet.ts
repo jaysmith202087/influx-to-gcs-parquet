@@ -73,6 +73,16 @@ export function parquetSchema(columns: Column[], unit: TimestampUnit): SchemaEle
 
 const UNIT_DIVISOR = { nanos: 1n, micros: 1_000n, millis: 1_000_000n } as const
 
+/**
+ * Divide rounding down. BigInt division rounds towards zero, which would move
+ * every time before 1970 forward by one unit (and 1 ns before the epoch to
+ * the epoch itself) when writing microseconds or milliseconds.
+ */
+export function floorDiv(value: bigint, divisor: bigint): bigint {
+  const quotient = value / divisor
+  return value % divisor < 0n ? quotient - 1n : quotient
+}
+
 function coerce(value: unknown, type: InfluxFieldType): unknown {
   if (value === null || value === undefined) return null
   switch (type) {
@@ -119,7 +129,7 @@ export class RowBuffer {
       const index = position.get(col.source)
       if (col.kind === 'time') {
         if (index === undefined) throw new Error('InfluxDB response has no time column')
-        for (const row of series.values) out.push(BigInt(row[index] as number | bigint) / divisor)
+        for (const row of series.values) out.push(floorDiv(BigInt(row[index] as number | bigint), divisor))
         continue
       }
       if (index === undefined) {

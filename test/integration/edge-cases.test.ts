@@ -12,7 +12,7 @@ import { asyncBufferFromFile, parquetMetadataAsync } from 'hyparquet'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { InfluxClient, InfluxError, LocalDestination, exportToParquet, safeSegment } from '../../src/index.js'
 import type { LpPoint } from '../line-protocol.js'
-import { conn, expectRowsMatch, influxql, rawQuery, reachable, readRaw, run, serverVersion, writePoints } from './helpers.js'
+import { BASE, authHeaders, conn, expectRowsMatch, influxql, reachable, readRaw, run, serverVersion, writePoints } from './helpers.js'
 
 const DAY_NS = 86_400_000_000_000n
 const NS_PER_MS = 1_000_000n
@@ -86,37 +86,6 @@ describe.skipIf(!reachable)(`real InfluxDB edge cases (${serverVersion ?? 'not r
   afterAll(async () => {
     await influxql(`DROP DATABASE "${DB}"`).catch(() => {})
     await rm(dir, { recursive: true, force: true })
-  })
-
-  it('PROBE: prints what the server answers', async () => {
-    const show = async (q: string, rp?: string) => console.log(`PROBE ${rp ? `[rp=${rp}] ` : ''}${q}\n  => ${await rawQuery(q, DB, rp)}`)
-    await show('SHOW MEASUREMENTS')
-    await show('SHOW FIELD KEYS FROM "clash"')
-    await show('SHOW TAG KEYS FROM "clash"')
-    await show('SELECT * FROM "clash"')
-    await show('SELECT * FROM "clash" GROUP BY *')
-    await show(`SHOW RETENTION POLICIES ON "${DB}"`)
-    await show(`SHOW RETENTION POLICIES ON "${DB}"`, 'typo')
-    await show('SHOW FIELD KEYS FROM "typo"."clash"', 'typo')
-    await show('SHOW TAG KEYS FROM "typo"."clash"', 'typo')
-    await show('SELECT * FROM "typo"."clash" ORDER BY time ASC LIMIT 1', 'typo')
-    await show('SELECT * FROM "clash" LIMIT 1', 'typo')
-    await show('SHOW MEASUREMENTS', 'typo')
-    await show('SELECT * FROM "old" GROUP BY *')
-    await show('SELECT * FROM "old" WHERE time >= -259200000000000 AND time < -172800000000000 GROUP BY *')
-    await show(`SHOW FIELD KEYS FROM "back\\\\slash m"`)
-    await show(`SELECT * FROM "back\\\\slash m" GROUP BY *`)
-    const write = async (line: string) => {
-      const { BASE } = await import('./helpers.js')
-      const res = await fetch(`${BASE}/write?db=${DB}&precision=ns`, { method: 'POST', body: line })
-      console.log(`PROBE write ${JSON.stringify(line)}\n  => HTTP ${res.status} ${(await res.text()).trim()}`)
-    }
-    await write('probe_time time=5i,v=1i 1704240000000000000')
-    await write('probe_time,time=x v=2i 1704240000000000001')
-    await write('probe_nl,t=a v="x" 1704240000000000001')
-    await show('SELECT * FROM "probe_time" GROUP BY *')
-    await show('SHOW FIELD KEYS FROM "probe_time"')
-    await show('SHOW TAG KEYS FROM "probe_time"')
   })
 
   it('keeps a tag and a field with the same name apart', async () => {
@@ -214,6 +183,35 @@ describe.skipIf(!reachable)(`real InfluxDB edge cases (${serverVersion ?? 'not r
     await expect(attempt).rejects.toThrow(InfluxError)
     await expect(attempt).rejects.toThrow(/retention policy not found/i)
     expect(await new InfluxClient(conn(DB)).retentionPolicyExists('autogen')).toBe(true)
+  })
+
+  it('reads fields from one retention policy only, but sees tag keys from all of them', async () => {
+    // InfluxDB keeps field keys per retention policy and tag keys per database.
+    await influxql(`CREATE RETENTION POLICY "other" ON "${DB}" DURATION INF REPLICATION 1`)
+    const other: LpPoint[] = [{ measurement: 'clash', tags: { only_other: 'yes' }, fields: { extra: true }, time: T0 + 9n }]
+    await writePoints(DB, other, 'other')
+    const schema = await new InfluxClient({ ...conn(DB), retentionPolicy: 'other' }).describeMeasurement('clash')
+    expect(schema.fields).toEqual([{ name: 'extra', type: 'boolean' }])
+    expect([...schema.tags].sort()).toEqual(['host', 'only_other', 'region'])
+
+    const out = freshDir()
+    const result = await exportToParquet({
+      influx: { ...conn(DB), retentionPolicy: 'other' },
+      destination: new LocalDestination(out),
+      measurements: ['clash'],
+      to: day(4),
+    })
+    // The rows are right; host and region are simply empty columns here.
+    expect(await readRaw(out, result)).toEqual([{ time: T0 + 9n, host: null, only_other: 'yes', region: null, extra: true }])
+  })
+
+  it('finds that InfluxDB itself refuses a tag, and drops a field, called "time"', async () => {
+    // So a column can never clash with the time column.
+    const write = (line: string) => fetch(`${BASE}/write?${new URLSearchParams({ db: DB, precision: 'ns' })}`, { method: 'POST', headers: authHeaders, body: line })
+    expect((await write(`timed,time=x v=2i ${T0}`)).status).toBe(400)
+    expect((await write(`timed time=5i,v=1i ${T0}`)).status).toBe(204)
+    const schema = await new InfluxClient(conn(DB)).describeMeasurement('timed')
+    expect(schema).toEqual({ measurement: 'timed', tags: [], fields: [{ name: 'v', type: 'integer' }] })
   })
 
   it('exports nothing, without an error, for a measurement that does not exist', async () => {
