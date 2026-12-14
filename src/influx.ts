@@ -42,9 +42,13 @@ export class InfluxError extends Error {
   }
 }
 
-/** Quote an InfluxQL identifier (measurement, tag key, field key, RP). */
+/**
+ * Quote an InfluxQL identifier (measurement, tag key, field key, RP).
+ * InfluxQL knows three escapes inside double quotes: \\ \" and \n. A raw
+ * line break inside the quotes is a syntax error, so it is written as \n.
+ */
 export function quoteIdent(name: string): string {
-  return '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+  return '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"'
 }
 
 // When InfluxDB reports one field with different types in different shards,
@@ -152,6 +156,26 @@ export class InfluxClient {
       throw err
     }
     return series.some((s) => s.values.some((v) => v[0] === this.conn.database))
+  }
+
+  /**
+   * Whether the retention policy exists in the database. InfluxDB answers
+   * SHOW FIELD KEYS on a missing retention policy with an empty result, so a
+   * mistyped name would otherwise look like a measurement without fields.
+   * Returns null when the server will not say.
+   */
+  async retentionPolicyExists(name: string): Promise<boolean | null> {
+    let series: InfluxSeries[]
+    try {
+      series = await this.queryAll(`SHOW RETENTION POLICIES ON ${quoteIdent(this.conn.database)}`)
+    } catch (err) {
+      if (err instanceof InfluxError) return null
+      throw err
+    }
+    return series.some((s) => {
+      const column = Math.max(0, s.columns.indexOf('name'))
+      return s.values.some((v) => v[column] === name)
+    })
   }
 
   async listMeasurements(): Promise<string[]> {

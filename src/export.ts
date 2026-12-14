@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Destination } from './destination.js'
 import { InfluxClient, InfluxError, type InfluxConnection, type MeasurementSchema } from './influx.js'
 import { ParquetFile, RowBuffer, parquetSchema, planColumns, type TimestampUnit } from './parquet.js'
@@ -57,8 +58,24 @@ interface Checkpoint {
   updatedAt: string
 }
 
-function safeSegment(name: string): string {
-  return name.replace(/[^A-Za-z0-9._=-]/g, '_') || '_'
+const MAX_SEGMENT_LENGTH = 120
+
+/**
+ * Turn a database or measurement name into one safe path segment.
+ *
+ * Names made only of letters, digits and `. _ = -` are used as they are.
+ * Anything else has its other characters replaced by `_` and gets a short
+ * hash of the original name appended, so that two different names (say
+ * `a/b` and `a b`) can never share a folder or a checkpoint. Names that are
+ * empty, only dots (`..` would climb out of the folder) or very long are
+ * treated the same way.
+ */
+export function safeSegment(name: string): string {
+  const cleaned = name.replace(/[^A-Za-z0-9._=-]/g, '_')
+  if (cleaned === name && name.length <= MAX_SEGMENT_LENGTH && !/^\.*$/.test(name)) return name
+  const hash = createHash('sha256').update(name).digest('hex').slice(0, 8)
+  const stem = cleaned.replace(/^\.+/, '').slice(0, MAX_SEGMENT_LENGTH)
+  return `${stem || '_'}-${hash}`
 }
 
 function joinPath(...parts: string[]): string {
@@ -98,6 +115,10 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
   const base = joinPath(options.prefix ?? '', safeSegment(options.influx.database))
   if ((await client.databaseExists()) === false) {
     throw new InfluxError(`database not found: ${options.influx.database}`)
+  }
+  const rp = options.influx.retentionPolicy
+  if (rp && (await client.retentionPolicyExists(rp)) === false) {
+    throw new InfluxError(`retention policy not found: ${rp} (database ${options.influx.database})`)
   }
   const measurements = options.measurements?.length ? options.measurements : await client.listMeasurements()
   const result: ExportResult = { rows: 0, bytes: 0, files: [] }
