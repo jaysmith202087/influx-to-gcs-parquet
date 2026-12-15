@@ -45,6 +45,7 @@ const mix: MockMeasurement = {
     // 2 Jan: integers, strings and booleans.
     { time: T0 + DAY_NS + 1n, tags: { host: 'b' }, fields: { value: BIG, count: 1n } },
     { time: T0 + DAY_NS + 2n, tags: { host: 'b' }, fields: { value: -7n } },
+    { time: T0 + DAY_NS + 6n, tags: { host: 'b' }, fields: { value: 2n ** 63n - 1n } },
     { time: T0 + DAY_NS + 3n, tags: {}, fields: { value: 'words', count: 2n } },
     { time: T0 + DAY_NS + 4n, tags: {}, fields: { value: true } },
     { time: T0 + DAY_NS + 5n, tags: {}, fields: { value: false } },
@@ -126,7 +127,7 @@ describe('field type conflicts', () => {
     expect(result.files.map((f) => [f.path.split('/')[2], f.rows])).toEqual([
       ['dt=2023-12-31', 1],
       ['dt=2024-01-01', 5],
-      ['dt=2024-01-02', 5],
+      ['dt=2024-01-02', 6],
     ])
     const rows = await read(result)
     const nothing = { count: null, host_field: null, value_float_field: null, value_integer: null, value_string: null, value_boolean: null, value_float: null }
@@ -148,7 +149,8 @@ describe('field type conflicts', () => {
     expect(byTime.get(T0 + DAY_NS + 3n)).toEqual({ ...nothing, time: T0 + DAY_NS + 3n, host: null, value_string: 'words', count: 2n })
     expect(byTime.get(T0 + DAY_NS + 4n)).toEqual({ ...nothing, time: T0 + DAY_NS + 4n, host: null, value_boolean: true })
     expect(byTime.get(T0 + DAY_NS + 5n)).toEqual({ ...nothing, time: T0 + DAY_NS + 5n, host: null, value_boolean: false })
-    expect(rows.length).toBe(11)
+    expect(byTime.get(T0 + DAY_NS + 6n)).toEqual({ ...nothing, time: T0 + DAY_NS + 6n, host: 'b', value_integer: 2n ** 63n - 1n })
+    expect(rows.length).toBe(12)
 
     // Every field is asked for by name and type.
     const select = influx.queries.find((q) => q.includes('GROUP BY *'))!
@@ -186,7 +188,8 @@ describe('field type conflicts', () => {
     // The string point that also has a count stays, with value null.
     expect(values.get(T0 + DAY_NS + 3n)).toBe(null)
     // Points that only had a string or a boolean have nothing left to show.
-    expect(rows.length).toBe(8)
+    expect(values.get(T0 + DAY_NS + 6n)).toBe(2n ** 63n - 1n)
+    expect(rows.length).toBe(9)
   })
 
   it('casts to float', async () => {
@@ -222,7 +225,7 @@ describe('field type conflicts', () => {
     expect(await columnTypes(result)).toMatchObject({ value: 'BYTE_ARRAY', count: 'BYTE_ARRAY', value_float: 'DOUBLE' })
     const rows = await read(result)
     expect(rows.map((r) => r.value).sort()).toEqual(
-      ['text only', '1.5', '2', '-0.5', '1e+300', '9223372036854776000', '9007199254740993', '-7', 'words', 'true', 'false'].sort(),
+      ['text only', '1.5', '2', '-0.5', '1e+300', '9223372036854776000', '9007199254740993', '-7', '9223372036854775807', 'words', 'true', 'false'].sort(),
     )
     expect(rows.find((r) => r.time === T0 + 1n)!.count).toBe('9007199254740993')
   })
@@ -348,14 +351,16 @@ describe('resolveNumeric', () => {
     expect(resolveNumeric(0.1, 0)).toBe(0.1)
     expect(resolveNumeric(1e300, INT64_MIN)).toBe(1e300)
     expect(resolveNumeric(-1e300, INT64_MIN)).toBe(-1e300)
-    // 2^63 as a float: x86 answers with the smallest int64, ARM with the largest.
+    // A float beyond int64: x86 answers ::integer with the smallest int64.
     expect(resolveNumeric(2 ** 63, INT64_MIN)).toBe(2 ** 63)
-    expect(resolveNumeric(2 ** 63, 2n ** 63n - 1n)).toBe(2 ** 63)
+    expect(resolveNumeric(2 ** 64, INT64_MIN)).toBe(2 ** 64)
     // An integer shard answers ::float with the nearest double.
     expect(resolveNumeric(7, 7)).toBe(7n)
     expect(resolveNumeric(2 ** 53, BIG)).toBe(BIG)
     expect(resolveNumeric(2n ** 53n, BIG)).toBe(BIG) // large whole floats arrive as bigint
-    expect(resolveNumeric(2 ** 63, 2n ** 63n - 2n)).toBe(2 ** 63) // cannot happen, but must not invent an integer
+    // The largest int64 values all read as the float 2^63 (seen on real 1.8 and 1.7).
+    expect(resolveNumeric(2 ** 63, 2n ** 63n - 1n)).toBe(2n ** 63n - 1n)
+    expect(resolveNumeric(2n ** 63n, 2n ** 63n - 2n)).toBe(2n ** 63n - 2n)
     expect(resolveNumeric(-(2 ** 63), INT64_MIN)).toBe(INT64_MIN)
     expect(resolveNumeric(0, 0)).toBe(0n)
     expect(resolveNumeric(-0, 0)).toBe(-0)

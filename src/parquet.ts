@@ -259,8 +259,6 @@ function coerce(value: unknown, type: InfluxFieldType): unknown {
   }
 }
 
-const INT64_LIMIT = 2 ** 63
-
 /**
  * Find the value a point really holds when its field was read both as a
  * float and as an integer.
@@ -277,6 +275,10 @@ const INT64_LIMIT = 2 ** 63
  *   a whole-number float that equals the integer. The two cannot be told
  *   apart and are the same number, so it is returned as an integer.
  *
+ * One value is out of reach: a float of exactly 2^63 read from an InfluxDB
+ * running on ARM, where the overflowing conversion answers 2^63 - 1 and so
+ * looks like that integer. (x86 answers -2^63, which is recognised.)
+ *
  * Returns a number for a float, a bigint for an integer, or null.
  */
 export function resolveNumeric(asFloat: unknown, asInteger: unknown): number | bigint | null {
@@ -285,10 +287,8 @@ export function resolveNumeric(asFloat: unknown, asInteger: unknown): number | b
     typeof asInteger === 'bigint' ? asInteger : typeof asInteger === 'number' && Number.isInteger(asInteger) ? BigInt(asInteger) : null
   if (float === null) return integer
   if (integer === null) return float
-  // The range check matters for floats at or beyond 2^63, whose integer
-  // reading is whatever the server's CPU makes of the overflow.
   // Minus zero exists only as a float.
-  if (float >= -INT64_LIMIT && float < INT64_LIMIT && Number(integer) === float && !Object.is(float, -0)) return integer
+  if (Number(integer) === float && !Object.is(float, -0)) return integer
   return float
 }
 
