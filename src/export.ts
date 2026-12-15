@@ -1,7 +1,18 @@
 import { createHash } from 'node:crypto'
 import type { Destination } from './destination.js'
 import { InfluxClient, InfluxError, type InfluxConnection, type MeasurementSchema } from './influx.js'
-import { ParquetFile, RowBuffer, floorDiv, parquetSchema, planColumns, type TimestampUnit } from './parquet.js'
+import { TYPE_PRECEDENCE } from './influx.js'
+import {
+  ParquetFile,
+  RowBuffer,
+  floorDiv,
+  parquetSchema,
+  planMeasurement,
+  type FieldCast,
+  type TimestampUnit,
+  type TypeConflict,
+  type TypeConflictMode,
+} from './parquet.js'
 
 const NS_PER_MS = 1_000_000n
 const HOUR_MS = 3_600_000
@@ -28,6 +39,14 @@ export interface ExportOptions {
   timestampUnit?: TimestampUnit
   /** Continue after the last window finished by an earlier run. Default false. */
   resume?: boolean
+  /**
+   * What to do with a field that has different types in different shards.
+   * `split` (default) writes one column per type, `<field>_<type>`, so every
+   * value is kept. `error` stops before anything is exported.
+   */
+  onTypeConflict?: TypeConflictMode
+  /** Read these fields as one given type; see the README for what each cast keeps. */
+  casts?: FieldCast[]
   onProgress?: (event: ProgressEvent) => void
 }
 
@@ -36,6 +55,7 @@ export type ProgressEvent =
   | { type: 'file-complete'; measurement: string; file: ExportedFile }
   | { type: 'window-complete'; measurement: string; windowStart: Date; windowEnd: Date; rows: number }
   | { type: 'measurement-skip'; measurement: string; reason: string }
+  | { type: 'type-conflict'; measurement: string; conflict: TypeConflict }
 
 export interface ExportedFile {
   location: string
@@ -120,26 +140,48 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
   if (rp && (await client.retentionPolicyExists(rp)) === false) {
     throw new InfluxError(`retention policy not found: ${rp} (database ${options.influx.database})`)
   }
+  const planOptions = { onTypeConflict: options.onTypeConflict ?? 'split', casts: options.casts ?? [] }
+  if (planOptions.onTypeConflict !== 'split' && planOptions.onTypeConflict !== 'error') {
+    throw new Error('onTypeConflict must be "split" or "error"')
+  }
+  for (const cast of planOptions.casts) {
+    if (!cast.field || !TYPE_PRECEDENCE.includes(cast.type)) {
+      throw new Error(`invalid cast for field ${JSON.stringify(cast.field)}: type must be float, integer, string or boolean`)
+    }
+  }
   const measurements = options.measurements?.length ? options.measurements : await client.listMeasurements()
   const result: ExportResult = { rows: 0, bytes: 0, files: [] }
+
+  // In `error` mode every measurement is checked before the first file is
+  // written, so a conflict cannot stop the export half way.
+  const described = new Map<string, MeasurementSchema>()
+  if (planOptions.onTypeConflict === 'error') {
+    for (const measurement of measurements) {
+      const schema = await client.describeMeasurement(measurement)
+      planMeasurement(schema, planOptions)
+      described.set(measurement, schema)
+    }
+  }
 
   for (const measurement of measurements) {
     const folder = joinPath(base, safeSegment(measurement))
     const checkpointPath = joinPath(base, '_checkpoints', `${safeSegment(measurement)}.json`)
 
-    const schema = await client.describeMeasurement(measurement)
+    const schema = described.get(measurement) ?? (await client.describeMeasurement(measurement))
     if (schema.fields.length === 0) {
       options.onProgress?.({ type: 'measurement-skip', measurement, reason: 'no fields found' })
       continue
     }
-    const columns = planColumns(schema)
+    const plan = planMeasurement(schema, planOptions)
+    const { columns } = plan
     const fileSchema = parquetSchema(columns, unit)
+    for (const conflict of plan.conflicts) options.onProgress?.({ type: 'type-conflict', measurement, conflict })
 
     let start: bigint
     if (options.from) {
       start = toNs(options.from)
     } else {
-      const first = await client.edgeTime(measurement, 'first')
+      const first = await client.edgeTime(measurement, 'first', plan.select)
       if (first === null) {
         options.onProgress?.({ type: 'measurement-skip', measurement, reason: 'no points found' })
         continue
@@ -170,7 +212,7 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
       const iso = startDate.toISOString()
       const stamp = iso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
       const dir = joinPath(folder, `dt=${iso.slice(0, 10)}`)
-      const buffer = new RowBuffer(columns, unit)
+      const buffer = new RowBuffer(columns, unit, plan.width)
       let file: ParquetFile | undefined
       let filePath = ''
       let part = 0
@@ -205,6 +247,7 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
             'influx.window_start': iso,
             'influx.window_end': toDate(windowEnd).toISOString(),
             'influx.tags': JSON.stringify(schema.tags),
+            ...(plan.conflicts.length ? { 'influx.type_conflicts': JSON.stringify(plan.conflicts) } : {}),
           })
         }
         await file.writeRowGroup(buffer.take())
@@ -212,7 +255,7 @@ export async function exportToParquet(options: ExportOptions): Promise<ExportRes
       }
 
       try {
-        for await (const series of client.selectWindow(measurement, windowStart, windowEnd)) {
+        for await (const series of client.selectWindow(measurement, windowStart, windowEnd, plan.select)) {
           windowRows += buffer.addSeries(series)
           if (buffer.length >= rowGroupSize) await flush()
         }

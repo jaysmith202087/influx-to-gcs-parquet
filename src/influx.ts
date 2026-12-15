@@ -29,10 +29,21 @@ export interface InfluxSeries {
   values: unknown[][]
 }
 
+export interface FieldSchema {
+  name: string
+  /** The field's type. For a field with several types, the one InfluxDB prefers (float, integer, string, boolean). */
+  type: InfluxFieldType
+  /**
+   * Only present when the field has different types in different shards:
+   * every type InfluxDB reports for it, in InfluxDB's order of preference.
+   */
+  types?: InfluxFieldType[]
+}
+
 export interface MeasurementSchema {
   measurement: string
   tags: string[]
-  fields: { name: string; type: InfluxFieldType }[]
+  fields: FieldSchema[]
 }
 
 export class InfluxError extends Error {
@@ -51,9 +62,15 @@ export function quoteIdent(name: string): string {
   return '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"'
 }
 
-// When InfluxDB reports one field with different types in different shards,
-// SELECT returns the type highest in this order.
-const TYPE_PRECEDENCE: InfluxFieldType[] = ['float', 'integer', 'string', 'boolean']
+/**
+ * When one field has different types in different shards, a plain SELECT
+ * returns the type that comes first in this list (integers are converted to
+ * floats on the way; strings and booleans are left out).
+ */
+export const TYPE_PRECEDENCE: readonly InfluxFieldType[] = ['float', 'integer', 'string', 'boolean']
+
+/** Queries longer than this are sent in a POST body instead of the URL. */
+const MAX_URL_QUERY_LENGTH = 2000
 
 /**
  * Parse JSON keeping integers beyond 2^53 exact (as BigInt). Nanosecond
@@ -74,7 +91,11 @@ export class InfluxClient {
 
   private async request(q: string, chunked: boolean): Promise<Response> {
     const { conn } = this
-    const params = new URLSearchParams({ db: conn.database, q, epoch: 'ns' })
+    // A SELECT that names every field can be far longer than proxies allow
+    // in a URL, so long statements travel in the request body.
+    const post = q.length > MAX_URL_QUERY_LENGTH
+    const params = new URLSearchParams({ db: conn.database, epoch: 'ns' })
+    if (!post) params.set('q', q)
     if (conn.retentionPolicy) params.set('rp', conn.retentionPolicy)
     if (chunked) {
       params.set('chunked', 'true')
@@ -86,7 +107,11 @@ export class InfluxClient {
       headers.authorization = `Basic ${basic}`
     }
     const url = `${conn.url.replace(/\/+$/, '')}/query?${params}`
-    const res = await fetch(url, { headers, signal: conn.signal })
+    const res = await fetch(url, {
+      headers,
+      signal: conn.signal,
+      ...(post ? { method: 'POST', body: new URLSearchParams({ q }) } : {}),
+    })
     if (!res.ok) {
       let detail = ''
       try {
@@ -194,27 +219,39 @@ export class InfluxClient {
       this.queryAll(`SHOW FIELD KEYS FROM ${from}`),
       this.queryAll(`SHOW TAG KEYS FROM ${from}`),
     ])
-    const fieldTypes = new Map<string, InfluxFieldType>()
+    // A field that has different types in different shards is listed once
+    // per type.
+    const fieldTypes = new Map<string, Set<InfluxFieldType>>()
     for (const s of fieldSeries) {
       for (const [name, type] of s.values as [string, InfluxFieldType][]) {
-        const current = fieldTypes.get(name)
-        if (current === undefined || TYPE_PRECEDENCE.indexOf(type) < TYPE_PRECEDENCE.indexOf(current)) {
-          fieldTypes.set(name, type)
+        if (!TYPE_PRECEDENCE.includes(type)) {
+          throw new InfluxError(`field ${JSON.stringify(name)} of ${JSON.stringify(measurement)} has a type this package cannot export: ${String(type)}`)
         }
+        let types = fieldTypes.get(name)
+        if (!types) fieldTypes.set(name, (types = new Set()))
+        types.add(type)
       }
     }
     const tags = [...new Set(tagSeries.flatMap((s) => s.values.map((v) => String(v[0]))))]
     return {
       measurement,
       tags,
-      fields: [...fieldTypes].map(([name, type]) => ({ name, type })),
+      fields: [...fieldTypes].map(([name, found]): FieldSchema => {
+        const types = TYPE_PRECEDENCE.filter((t) => found.has(t))
+        return types.length > 1 ? { name, type: types[0]!, types } : { name, type: types[0]! }
+      }),
     }
   }
 
-  /** Timestamp (ns) of the oldest or newest point, or null if there is none. */
-  async edgeTime(measurement: string, edge: 'first' | 'last'): Promise<bigint | null> {
+  /**
+   * Timestamp (ns) of the oldest or newest point, or null if there is none.
+   * `select` is the field list to look at (see `planMeasurement`); the
+   * default `*` does not see string or boolean values of a field that is
+   * numeric in other shards.
+   */
+  async edgeTime(measurement: string, edge: 'first' | 'last', select = '*'): Promise<bigint | null> {
     const order = edge === 'first' ? 'ASC' : 'DESC'
-    const series = await this.queryAll(`SELECT * FROM ${this.from(measurement)} ORDER BY time ${order} LIMIT 1`)
+    const series = await this.queryAll(`SELECT ${select} FROM ${this.from(measurement)} ORDER BY time ${order} LIMIT 1`)
     const value = series[0]?.values[0]?.[0]
     return value === undefined || value === null ? null : BigInt(value as number | bigint)
   }
@@ -223,9 +260,9 @@ export class InfluxClient {
    * Stream every point of a measurement in [startNs, endNs), all fields
    * together, grouped by series so tags arrive once per block.
    */
-  selectWindow(measurement: string, startNs: bigint, endNs: bigint): AsyncGenerator<InfluxSeries> {
+  selectWindow(measurement: string, startNs: bigint, endNs: bigint, select = '*'): AsyncGenerator<InfluxSeries> {
     return this.querySeries(
-      `SELECT * FROM ${this.from(measurement)} WHERE time >= ${startNs} AND time < ${endNs} GROUP BY *`,
+      `SELECT ${select} FROM ${this.from(measurement)} WHERE time >= ${startNs} AND time < ${endNs} GROUP BY *`,
     )
   }
 }

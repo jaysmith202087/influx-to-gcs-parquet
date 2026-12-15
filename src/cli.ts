@@ -2,7 +2,8 @@
 import { parseArgs } from 'node:util'
 import { GcsDestination, LocalDestination, type Destination } from './destination.js'
 import { exportToParquet, parseWindow } from './export.js'
-import type { TimestampUnit } from './parquet.js'
+import type { InfluxFieldType } from './influx.js'
+import type { FieldCast, TimestampUnit } from './parquet.js'
 
 const HELP = `influx-to-gcs-parquet — stream InfluxDB 1.x rows to Parquet on Google Cloud Storage
 
@@ -15,6 +16,11 @@ InfluxDB:
   --retention-policy <rp>  Retention policy (default: the database default)
   --measurement <name>     Measurement to export; repeat for several (default: all)
   --chunk-size <n>         Points per InfluxDB response chunk (default 10000)
+  --on-type-conflict <m>   A field with different types in different shards:
+                           split = one column per type, <field>_<type> (default)
+                           error = stop before exporting anything
+  --cast <field>=<type>    Read a field as float, integer, string or boolean;
+                           repeat for several fields
   Credentials come from INFLUX_USERNAME and INFLUX_PASSWORD.
 
 Range:
@@ -64,6 +70,8 @@ async function main() {
       'retention-policy': { type: 'string' },
       measurement: { type: 'string', multiple: true },
       'chunk-size': { type: 'string' },
+      'on-type-conflict': { type: 'string' },
+      cast: { type: 'string', multiple: true },
       from: { type: 'string' },
       to: { type: 'string' },
       window: { type: 'string' },
@@ -110,6 +118,17 @@ async function main() {
   if (unit !== undefined && !['nanos', 'micros', 'millis'].includes(unit)) {
     fail('--timestamp-unit must be nanos, micros or millis')
   }
+  const mode = values['on-type-conflict']
+  if (mode !== undefined && mode !== 'split' && mode !== 'error') fail('--on-type-conflict must be split or error')
+  const casts: FieldCast[] = (values.cast ?? []).map((text) => {
+    // Field names may contain "=", types never do.
+    const at = text.lastIndexOf('=')
+    const type = text.slice(at + 1)
+    if (at <= 0 || !['float', 'integer', 'string', 'boolean'].includes(type)) {
+      fail(`--cast must look like <field>=<float|integer|string|boolean>, got: ${text}`)
+    }
+    return { field: text.slice(0, at), type: type as InfluxFieldType }
+  })
   const log = values.quiet ? () => {} : (line: string) => console.error(line)
 
   const result = await exportToParquet({
@@ -131,11 +150,20 @@ async function main() {
     rowGroupSize: wholeNumber(values['row-group-size'], 'row-group-size'),
     maxRowsPerFile: wholeNumber(values['max-rows-per-file'], 'max-rows-per-file'),
     resume: values.resume,
+    onTypeConflict: mode,
+    casts,
     onProgress(event) {
       if (event.type === 'measurement-start') {
         log(`${event.measurement}: ${event.from.toISOString()} → ${event.to.toISOString()}`)
       } else if (event.type === 'file-complete') {
         log(`  ${event.file.location}  ${event.file.rows} rows, ${event.file.bytes} bytes`)
+      } else if (event.type === 'type-conflict') {
+        const { field, types, columns, castTo } = event.conflict
+        // Always shown: the output differs from what a plain SELECT returns.
+        console.error(
+          `${event.measurement}: field "${field}" is ${types.join(' and ')} in different shards; ` +
+            (castTo ? `read as ${castTo} (--cast)` : `written as columns ${columns.join(', ')}`),
+        )
       } else if (event.type === 'measurement-skip') {
         log(`${event.measurement}: skipped (${event.reason})`)
       }
