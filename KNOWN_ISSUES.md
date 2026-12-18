@@ -5,9 +5,16 @@ Things found but not yet fixed, and things not yet verified. Remove an entry whe
 ## Not yet verified against a real server
 
 - **Servers with authentication enabled** are only covered by the simulated server; the CI containers run without auth. The integration tests accept `INFLUX_TEST_USERNAME` / `INFLUX_TEST_PASSWORD`. (Day 9)
+- **Google Cloud Storage failures** (broken and stalled uploads, 403/404, missing credentials) are only covered by a stand-in for the storage client. How the real client reports them, and whether its own built-in retries get in the way, is to be checked against the emulator. (Day 6)
+- **InfluxDB's passing errors** (`max-concurrent-queries limit exceeded`, `query interrupted`, `engine is closed`) and its limit errors (`query-timeout limit exceeded`, `max-select-point limit exceeded`) are recognised by their wording in the 1.8 source; they were not provoked on a real server, because the CI containers run with the default configuration. HTTP 401/403 from a real server likewise (Day 9).
 - **InfluxDB older than 1.7**, Enterprise and 1.x-compatible servers. CI covers 1.8.10 and 1.7.11. (Day 8)
 
 ## Known behaviour to improve
+
+- **InfluxDB may not stay silent for more than 5 minutes.** `--timeout` cannot raise the limit above 300 s: Node's built-in `fetch` gives up after 5 minutes without data and offers no setting for it without an extra dependency. A window so heavy that InfluxDB needs longer before the first rows arrive fails (after retries) with a timeout message; the way out today is a smaller `--window`. Could be lifted by moving the client to `node:http`, which is on the table anyway for custom CA support. (Day 9; adaptive windows, Day 19)
+- **A run that ends in the middle of a window that has several parts leaves the finished parts behind** (process killed, or retries used up). The next run writes the window again from part 0 under the same names, so normally nothing is wrong; only if it then needs *fewer* parts does an old part stay and double its rows. Within one run this case is handled (the old part is deleted). Pre-dates Day 5. (Day 12, atomic replace; Day 23, manifest)
+- **A retry reads its whole window again.** There is no resuming in the middle of a window. (Day 19, adaptive windows)
+- **A host name that cannot be resolved is retried** like any other network failure, so a typo in `--url` takes about 15 s to fail with the default settings. Each try is reported.
 
 - **Extra null tag columns with a non-default retention policy.** `SHOW TAG KEYS FROM "rp"."m"` answers with the tag keys of `m` in every retention policy of the database (seen on 1.8.10 and 1.7.11; it even answers for a retention policy that does not exist). A measurement that exists in two retention policies with different tags therefore gets the other policy's tags as all-null columns. Rows are correct. Could be trimmed by reading the tag keys from the data instead. (Day 10)
 - **Column names that differ only in case** (`Host` and `host`) are both written; Parquet allows it, BigQuery does not. (Day 22)

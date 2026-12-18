@@ -23,6 +23,14 @@ InfluxDB:
                            repeat for several fields
   Credentials come from INFLUX_USERNAME and INFLUX_PASSWORD.
 
+Failures:
+  --retries <n>            Tries again after a dropped connection, a timeout or a
+                           408/429/5xx answer from InfluxDB or GCS, waiting 0.5 s,
+                           1 s, 2 s … up to 30 s in between (default 5; 0 = never)
+  --timeout <seconds>      Give up on InfluxDB or on an upload after this long
+                           without progress, then retry (default 300; for
+                           InfluxDB, values above 300 change nothing)
+
 Range:
   --from <time>            Start, e.g. 2024-01-01 or 2024-01-01T00:00:00Z (default: oldest point)
   --to <time>              End, exclusive (default: now, rounded down to a whole window)
@@ -72,6 +80,8 @@ async function main() {
       'chunk-size': { type: 'string' },
       'on-type-conflict': { type: 'string' },
       cast: { type: 'string', multiple: true },
+      retries: { type: 'string' },
+      timeout: { type: 'string' },
       from: { type: 'string' },
       to: { type: 'string' },
       window: { type: 'string' },
@@ -99,10 +109,23 @@ async function main() {
   if (!database) fail('--database is required')
   if (values.bucket && values['out-dir']) fail('use either --bucket or --out-dir, not both')
 
+  let retries: number | undefined
+  if (values.retries !== undefined) {
+    retries = Number(values.retries)
+    if (values.retries.trim() === '' || !Number.isInteger(retries) || retries < 0) fail('--retries must be a whole number, 0 or more')
+  }
+  let timeoutMs: number | undefined
+  if (values.timeout !== undefined) {
+    const seconds = Number(values.timeout)
+    if (values.timeout.trim() === '' || !Number.isFinite(seconds) || seconds <= 0) fail('--timeout must be a number of seconds greater than 0')
+    timeoutMs = Math.round(seconds * 1000)
+  }
+
   let destination: Destination
   if (values.bucket) {
     destination = new GcsDestination({
       bucket: values.bucket,
+      timeoutMs,
       storageOptions: {
         ...(values['key-file'] ? { keyFilename: values['key-file'] } : {}),
         ...(values.project ? { projectId: values.project } : {}),
@@ -152,6 +175,8 @@ async function main() {
     resume: values.resume,
     onTypeConflict: mode,
     casts,
+    retry: retries === undefined ? undefined : { retries },
+    timeoutMs,
     onProgress(event) {
       if (event.type === 'measurement-start') {
         log(`${event.measurement}: ${event.from.toISOString()} → ${event.to.toISOString()}`)
@@ -163,6 +188,12 @@ async function main() {
         console.error(
           `${event.measurement}: field "${field}" is ${types.join(' and ')} in different shards; ` +
             (castTo ? `read as ${castTo} (--cast)` : `written as columns ${columns.join(', ')}`),
+        )
+      } else if (event.type === 'retry') {
+        // Always shown: someone watching a slow run should see why it is slow.
+        console.error(
+          `${event.operation}: ${event.error.message} — try ${event.attempt} of ${event.maxAttempts} failed, ` +
+            `trying again in ${(event.delayMs / 1000).toFixed(1)} s`,
         )
       } else if (event.type === 'measurement-skip') {
         log(`${event.measurement}: skipped (${event.reason})`)

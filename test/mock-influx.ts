@@ -55,6 +55,23 @@ function castValue(value: Point['fields'][string] | undefined, type: string): un
   }
 }
 
+/** Something going wrong with one request, for testing retries and timeouts. */
+export type Fault =
+  /** Answer with an HTTP error. */
+  | { status: number; body?: string; headers?: Record<string, string> }
+  /** Close the connection without answering. */
+  | { drop: true }
+  /** Send this many bytes of the answer, then cut the connection. */
+  | { cutAfterBytes: number }
+  /** Send only the first lines of the answer and end it normally, as a proxy that lost its upstream would. */
+  | { endAfterLines: number }
+  /** Wait this long before answering. */
+  | { delayMs: number }
+  /** Send this many bytes, then go silent with the connection open. */
+  | { stallAfterBytes: number }
+  /** Answer 200 with an InfluxDB error message. */
+  | { error: string }
+
 /**
  * A tiny stand-in for the InfluxDB 1.x /query endpoint. It understands only
  * the statements this package sends, and answers in the same chunked JSON
@@ -63,9 +80,16 @@ function castValue(value: Point['fields'][string] | undefined, type: string): un
 export async function startMockInflux(
   measurements: Record<string, MockMeasurement>,
   auth?: string,
-  options: { denyShowDatabases?: boolean; retentionPolicies?: string[]; denyShowRetentionPolicies?: boolean } = {},
+  options: {
+    denyShowDatabases?: boolean
+    retentionPolicies?: string[]
+    denyShowRetentionPolicies?: boolean
+    /** Called for every request with the statement and how often it was asked before; return a fault to inject it. */
+    fault?: (q: string, seenBefore: number) => Fault | undefined
+  } = {},
 ) {
   const queries: string[] = []
+  const seen = new Map<string, number>()
   const methods: string[] = []
   const server: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
@@ -77,6 +101,19 @@ export async function startMockInflux(
     }
     queries.push(q)
     methods.push(req.method ?? '')
+    const before = seen.get(q) ?? 0
+    seen.set(q, before + 1)
+    const fault = options.fault?.(q, before)
+    if (fault && 'drop' in fault) {
+      req.socket.destroy()
+      return
+    }
+    if (fault && 'status' in fault) {
+      res.writeHead(fault.status, { 'content-type': 'application/json', ...fault.headers })
+      res.end(fault.body ?? '')
+      return
+    }
+    if (fault && 'delayMs' in fault) await new Promise((resolve) => setTimeout(resolve, fault.delayMs))
     if (auth && req.headers.authorization !== auth) {
       res.writeHead(401, { 'content-type': 'application/json' })
       res.end('{"error":"authorization failed"}')
@@ -84,8 +121,16 @@ export async function startMockInflux(
     }
     const chunkSize = Number(url.searchParams.get('chunk_size') ?? 10000)
     const lines: string[] = []
-    const emit = (series: unknown[] | undefined) =>
-      lines.push(stringify({ results: [{ statement_id: 0, series }] }) + '\n')
+    // Like the real server, every piece of an answer except the last says
+    // "partial": true, on the result and (when the same series goes on in
+    // the next piece) on the series.
+    const pieces: (unknown[] | undefined)[] = []
+    const emit = (series: unknown[] | undefined) => pieces.push(series)
+    const finishPieces = () => {
+      pieces.forEach((series, i) =>
+        lines.push(stringify({ results: [{ statement_id: 0, series, partial: i < pieces.length - 1 ? true : undefined }] }) + '\n'),
+      )
+    }
     const name = /FROM (?:"[^"]*"\.)?"((?:[^"\\]|\\.)*)"/.exec(q)?.[1]?.replace(/\\(.)/g, (_, c: string) => (c === 'n' ? '\n' : c))
     const m = name === undefined ? undefined : measurements[name]
 
@@ -161,7 +206,8 @@ export async function startMockInflux(
           const tags = Object.fromEntries(m.tagKeys.map((k) => [k, points[0]!.tags[k] ?? '']))
           for (let i = 0; i < points.length; i += chunkSize) {
             const values = points.slice(i, i + chunkSize).map((p) => [p.time, ...read(p)])
-            emit([{ name, tags: m.tagKeys.length ? tags : undefined, columns: ['time', ...fields], values, partial: true }])
+            const partial = i + chunkSize < points.length ? true : undefined
+            emit([{ name, tags: m.tagKeys.length ? tags : undefined, columns: ['time', ...fields], values, partial }])
           }
         }
       }
@@ -169,11 +215,23 @@ export async function startMockInflux(
       lines.push('{"results":[{"statement_id":0,"error":"unsupported query"}]}\n')
     }
 
+    finishPieces()
+    if (fault && 'error' in fault) lines.splice(0, lines.length, stringify({ results: [{ statement_id: 0, error: fault.error }] }) + '\n')
+    if (fault && 'endAfterLines' in fault) lines.length = Math.min(lines.length, fault.endAfterLines)
+
     res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked' })
     // Cut the body at awkward places so lines and UTF-8 characters straddle
     // network chunks, the way they do on a real connection.
-    const body = Buffer.from(lines.join(''))
+    let body = Buffer.from(lines.join(''))
+    const cut = fault && 'cutAfterBytes' in fault ? fault.cutAfterBytes : fault && 'stallAfterBytes' in fault ? fault.stallAfterBytes : undefined
+    if (cut !== undefined) body = body.subarray(0, cut)
     for (let i = 0; i < body.length; i += 777) res.write(body.subarray(i, i + 777))
+    if (fault && 'cutAfterBytes' in fault) {
+      // Let the bytes leave before the connection is cut.
+      setTimeout(() => req.socket.destroy(), 20)
+      return
+    }
+    if (fault && 'stallAfterBytes' in fault) return
     res.end()
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -182,6 +240,10 @@ export async function startMockInflux(
     url: `http://127.0.0.1:${port}`,
     queries,
     methods,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      }),
   }
 }

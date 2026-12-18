@@ -10,6 +10,7 @@ InfluxDB 1.x has no plugin system, so this runs beside the database: it reads th
 - **Nothing dropped quietly** – a field that changed type over the years (float in old shards, integer or string in new ones) is exported in full, one column per type. InfluxDB's own `SELECT *` leaves part of it out.
 - **Resumable** – a small checkpoint per measurement lets the next run continue where the last one finished.
 - **No partial files** – a GCS object appears only when its upload completes.
+- **Survives a bad network** – dropped connections, timeouts and 5xx answers from InfluxDB or GCS are retried with backoff; a window that failed part way is written again from its start, so no row is lost or written twice.
 
 > Status: early (0.1). Every push is tested against real InfluxDB 1.8 and 1.7 servers (write, export, read the Parquet back, compare every value), including awkward names, tag/field name clashes, fields whose type differs between shards, points before 1970 and the int64 limits. See [ROADMAP.md](ROADMAP.md) for what is planned and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is not verified yet.
 
@@ -38,6 +39,8 @@ GCS uses Application Default Credentials (`gcloud auth application-default login
 
 Run `npx influx-to-gcs-parquet --help` for every option.
 
+The InfluxDB user name and password can also be written into the URL (`--url http://reader:secret@localhost:8086`); `INFLUX_USERNAME` wins when both are given. They are never printed in messages.
+
 ## Library
 
 ```ts
@@ -52,6 +55,8 @@ const result = await exportToParquet({
   resume: true,
   onTypeConflict: 'split', // default; 'error' stops instead
   casts: [{ field: 'value', type: 'float' }], // optional; add `measurement` to limit it to one
+  retry: { retries: 5, minDelayMs: 500, maxDelayMs: 30_000 }, // these are the defaults
+  timeoutMs: 300_000, // how long InfluxDB may stay silent (default)
   onProgress: (e) => e.type === 'file-complete' && console.log(e.file.location, e.file.rows),
 })
 console.log(result.rows, 'rows in', result.files.length, 'files')
@@ -111,6 +116,32 @@ Things to know:
 
 **BigQuery note:** BigQuery reads nanosecond Parquet timestamps as plain integers. Use `--timestamp-unit micros` if you want a `TIMESTAMP` column there. Points closer together than a microsecond keep their own rows, but their times round to the same value.
 
+## When something fails
+
+Long exports meet restarts, overloaded servers and flaky links. What happens:
+
+| Failure | What the export does |
+| --- | --- |
+| Connection refused, reset or dropped; host name lookup failed | retry |
+| InfluxDB or GCS answers HTTP 408, 429, 500, 502, 503 or 504 | retry (a `Retry-After` header is respected, up to the longest wait) |
+| InfluxDB answers `max-concurrent-queries limit exceeded`, `query interrupted`, `engine is closed` | retry |
+| The answer from InfluxDB stops in the middle, also when it ends "cleanly" but InfluxDB had said more was coming | retry |
+| InfluxDB sends nothing for `--timeout` seconds (default 300) | give that request up, retry |
+| An upload to GCS makes no progress for `--timeout` seconds | give that upload up, retry |
+| Wrong password (401), not allowed (403), wrong URL (404), a query InfluxDB rejects, `query-timeout limit exceeded`, `max-select-point limit exceeded` | stop at once with a message that says what to change |
+| Missing GCS bucket, missing GCS permissions, no Google credentials | stop at once with a message that says what to change |
+| Disk full or another local file error | stop at once |
+
+**Retries.** A failed step is tried again up to `--retries` times (default 5), waiting about 0.5 s, 1 s, 2 s, 4 s, 8 s (doubling up to 30 s, with some randomness so that several exporters do not come back together). Each retry is reported: a line on stderr from the command line, a `retry` progress event from the library. `--retries 0` turns retries off. When the tries are used up the export stops with the last error and `(gave up after N tries)`; with `--resume`, the next run continues at the window that failed.
+
+**A window is all or nothing.** When reading or uploading fails part way through a window, what was written for that window is discarded and the whole window is read again from its start: a partial upload never becomes an object, a partial local file is deleted. Files are added to the result, reported (`file-complete`) and recorded in the checkpoint only when their window is complete. If a window is large enough to be split into parts and some parts were already finished when it failed, they are written again under the same names; a finished part that the successful try no longer needs (only possible when the data changed in between) is deleted.
+
+**Timeouts.** `--timeout` is about silence, not total time: a query may run for hours as long as data keeps arriving, and time this package spends compressing and uploading does not count against InfluxDB. For InfluxDB the limit cannot be raised above 300 seconds, because Node's HTTP client gives up after 5 minutes of silence by itself. If InfluxDB needs longer than that before it sends the first rows of a window, use a smaller `--window`.
+
+In the library these are `retry: { retries, minDelayMs, maxDelayMs }` and `timeoutMs` on `exportToParquet`, and `timeoutMs` on `GcsDestination`. Errors are `InfluxError` (with `kind`: `network`, `timeout`, `http`, `query` or `protocol`, plus `status` and `retryable`) and `DestinationError` (`status`, `retryable`, and the original error as `cause`). `withRetry`, `isRetryable` and `backoffDelay` are exported for custom destinations and callers of `InfluxClient`; `InfluxClient.queryAll` and the calls built on it retry by themselves, the streaming `querySeries` / `selectWindow` do not. A custom `Destination` can mark its own errors with a boolean `retryable`, and may implement the optional `remove(path)`.
+
+To cancel a run, abort the `signal` in `influx`: the export stops at once, also in the middle of a wait, and is not retried.
+
 ## How it reads
 
 For each measurement and window it sends:
@@ -127,6 +158,8 @@ with `chunked=true`, so InfluxDB streams the answer. The schema comes from `SHOW
 - Fields or tags added after an export starts appear from the next run.
 - Points written late into a window that was already exported are not picked up; re-export that window with `--from` / `--to`.
 - Measurements are exported one at a time.
+- A retry starts its window again from the beginning; there is no resuming in the middle of a window. Keep windows small enough that a retry is cheap.
+- With the default settings a mistyped host name or a server that is down takes about 15 seconds to fail (six tries); every try is reported as it happens.
 - With `--retention-policy`, a measurement that also exists in another retention policy may get extra tag columns that are entirely null: InfluxDB keeps tag keys per database, not per retention policy. The rows themselves are right.
 - A measurement name that does not exist is skipped (`no fields found`), not an error.
 - A retention policy that does not exist is an error (`retention policy not found`).
