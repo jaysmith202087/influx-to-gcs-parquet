@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { gzipSync } from 'node:zlib'
 
 export interface Point {
   time: bigint
@@ -86,6 +87,8 @@ export async function startMockInflux(
     denyShowRetentionPolicies?: boolean
     /** Called for every request with the statement and how often it was asked before; return a fault to inject it. */
     fault?: (q: string, seenBefore: number) => Fault | undefined
+    /** Compress answers when the client accepts gzip, as the real server does. */
+    gzip?: boolean
   } = {},
 ) {
   const queries: string[] = []
@@ -219,10 +222,12 @@ export async function startMockInflux(
     if (fault && 'error' in fault) lines.splice(0, lines.length, stringify({ results: [{ statement_id: 0, error: fault.error }] }) + '\n')
     if (fault && 'endAfterLines' in fault) lines.length = Math.min(lines.length, fault.endAfterLines)
 
-    res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked' })
+    const gzip = options.gzip === true && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+    res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked', ...(gzip ? { 'content-encoding': 'gzip' } : {}) })
     // Cut the body at awkward places so lines and UTF-8 characters straddle
     // network chunks, the way they do on a real connection.
-    let body = Buffer.from(lines.join(''))
+    let body: Buffer = Buffer.from(lines.join(''))
+    if (gzip) body = gzipSync(body)
     const cut = fault && 'cutAfterBytes' in fault ? fault.cutAfterBytes : fault && 'stallAfterBytes' in fault ? fault.stallAfterBytes : undefined
     if (cut !== undefined) body = body.subarray(0, cut)
     for (let i = 0; i < body.length; i += 777) res.write(body.subarray(i, i + 777))

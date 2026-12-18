@@ -145,6 +145,33 @@ describe('failures on the way', () => {
     }
   })
 
+  it('recovers when a compressed answer is cut (the real server answers with gzip)', async () => {
+    await influx.close()
+    influx = await startMockInflux({ m: data }, undefined, { fault: (q, n) => fault(q, n), gzip: true })
+    for (const cut of [{ cutAfterBytes: 5_000 }, { stallAfterBytes: 5_000 }]) {
+      events = []
+      await rm(dir, { recursive: true, force: true })
+      let failed = 0
+      fault = (q) => (isFirstWindow(q) && failed++ === 0 ? cut : undefined)
+      const result = await exportToParquet(options({ timeoutMs: 400 }))
+      expect(result.rows).toBe(3000)
+      expectExact(await readRows(dir), data.points)
+      expect(retries().length).toBe(1)
+    }
+    // The same through a proxy that cuts the TCP connection.
+    const proxy = await startFaultProxy(influx.url, { match: 'GROUP+BY', afterBytes: 5_000, times: 2 })
+    try {
+      events = []
+      await rm(dir, { recursive: true, force: true })
+      const result = await exportToParquet(options({ influx: { url: proxy.url, database: 'db', chunkSize: 100 } }))
+      expect(proxy.cuts).toBe(2)
+      expect(result.rows).toBe(3000)
+      expectExact(await readRows(dir), data.points)
+    } finally {
+      await proxy.close()
+    }
+  })
+
   it('notices an answer that ends early but cleanly (InfluxDB said more was coming)', async () => {
     fault = (q, n) => (isFirstWindow(q) && n === 0 ? { endAfterLines: 4 } : undefined)
     const result = await exportToParquet(options())

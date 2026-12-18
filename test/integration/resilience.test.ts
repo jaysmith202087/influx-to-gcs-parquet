@@ -91,8 +91,9 @@ describe.skipIf(!reachable)(`real InfluxDB retries (${serverVersion ?? 'not reac
 
   it('exports every row exactly once when the connection is cut in the middle of an answer', async () => {
     const out = join(dir, 'cut')
-    // Twice in a row, each time well into the answer.
-    const proxy = await startFaultProxy(BASE, { match: 'GROUP+BY', afterBytes: 150_000, times: 2 })
+    // Twice in a row, each time well into the answer. InfluxDB compresses
+    // its answers (gzip), so the whole day is only some 100 kB on the wire.
+    const proxy = await startFaultProxy(BASE, { match: 'GROUP+BY', afterBytes: 20_000, times: 2 })
     const events: ProgressEvent[] = []
     try {
       const result = await exportToParquet({
@@ -123,7 +124,7 @@ describe.skipIf(!reachable)(`real InfluxDB retries (${serverVersion ?? 'not reac
   })
 
   it('gives up with a clear message when the connection is cut every time', async () => {
-    const proxy = await startFaultProxy(BASE, { match: 'GROUP+BY', afterBytes: 150_000, times: 99 })
+    const proxy = await startFaultProxy(BASE, { match: 'GROUP+BY', afterBytes: 20_000, times: 99 })
     try {
       const failing = exportToParquet({
         influx: { ...conn(DB), url: proxy.url, chunkSize: 500 },
