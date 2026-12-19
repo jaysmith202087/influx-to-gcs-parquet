@@ -83,7 +83,17 @@ export const CHECKPOINT = 'db/_checkpoints/m.json'
  * The checks every server has to pass. `endpoint` is only read inside the
  * tests, so it may be set up in a beforeAll.
  */
-export function gcsRoundTripSuite(endpoint: () => string) {
+export function gcsRoundTripSuite(
+  endpoint: () => string,
+  server: {
+    /**
+     * Whether the server takes an upload's content type from the
+     * X-Upload-Content-Type header, which is where the storage client puts
+     * it. Google does; fake-gcs-server only reads the metadata.
+     */
+    uploadContentTypeHeader: boolean
+  },
+) {
   let storage: Storage
   let bucket: string
   let influx: Awaited<ReturnType<typeof startMockInflux>>
@@ -128,7 +138,7 @@ export function gcsRoundTripSuite(endpoint: () => string) {
     for (const file of result.files) {
       const [metadata] = await storage.bucket(bucket).file(file.path).getMetadata()
       expect(Number(metadata.size)).toBe(file.bytes)
-      expect(metadata.contentType).toBe('application/vnd.apache.parquet')
+      if (server.uploadContentTypeHeader) expect(metadata.contentType).toBe('application/vnd.apache.parquet')
     }
     const [checkpoint] = await storage.bucket(bucket).file(CHECKPOINT).download()
     expect(JSON.parse(checkpoint.toString())).toMatchObject({

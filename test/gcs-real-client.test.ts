@@ -35,7 +35,7 @@ describe('real storage client against the in-memory server', () => {
   afterAll(async () => {
     await gcs.close()
   })
-  gcsRoundTripSuite(() => gcs.url)
+  gcsRoundTripSuite(() => gcs.url, { uploadContentTypeHeader: true })
   gcsCliSuite(() => gcs.url)
 })
 

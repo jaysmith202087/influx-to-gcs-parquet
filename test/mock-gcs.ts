@@ -172,12 +172,14 @@ export async function startMockGcs(options: MockGcsOptions = {}) {
     }
 
     if (kind === 'upload-start') {
-      await readBody(req)
+      // The storage client names the content type in this header, not in
+      // the metadata; Google reads both.
+      const metadata = JSON.parse((await readBody(req)).toString() || '{}') as { contentType?: string }
       const id = `session-${nextId++}`
       sessions.set(id, {
         bucket,
         object,
-        contentType: String(req.headers['x-upload-content-type'] ?? 'application/octet-stream'),
+        contentType: metadata.contentType ?? String(req.headers['x-upload-content-type'] ?? 'application/octet-stream'),
         parts: [],
         received: 0,
         done: false,

@@ -47,7 +47,7 @@ it.runIf(REQUIRED)('the GCS emulator is reachable (GCS_TEST_REQUIRED=1)', () => 
 })
 
 describe.skipIf(!reachable)('real storage client against fake-gcs-server', () => {
-  gcsRoundTripSuite(() => ENDPOINT)
+  gcsRoundTripSuite(() => ENDPOINT, { uploadContentTypeHeader: false })
   gcsCliSuite(() => ENDPOINT)
 })
 
