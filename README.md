@@ -9,10 +9,10 @@ InfluxDB 1.x has no plugin system, so this runs beside the database: it reads th
 - **Exact values** – nanosecond timestamps and 64-bit integers are kept exact.
 - **Nothing dropped quietly** – a field that changed type over the years (float in old shards, integer or string in new ones) is exported in full, one column per type. InfluxDB's own `SELECT *` leaves part of it out.
 - **Resumable** – a small checkpoint per measurement lets the next run continue where the last one finished.
-- **No partial files** – a GCS object appears only when its upload completes.
+- **No partial files** – a GCS object appears only when its upload completes, and each finished upload is checked against a CRC32C checksum of what was sent.
 - **Survives a bad network** – dropped connections, timeouts and 5xx answers from InfluxDB or GCS are retried with backoff; a window that failed part way is written again from its start, so no row is lost or written twice.
 
-> Status: early (0.1). Every push is tested against real InfluxDB 1.8 and 1.7 servers (write, export, read the Parquet back, compare every value), including awkward names, tag/field name clashes, fields whose type differs between shards, points before 1970 and the int64 limits. See [ROADMAP.md](ROADMAP.md) for what is planned and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is not verified yet.
+> Status: early (0.1). Every push is tested against real InfluxDB 1.8 and 1.7 servers (write, export, read the Parquet back, compare every value), including awkward names, tag/field name clashes, fields whose type differs between shards, points before 1970 and the int64 limits. The GCS side is tested through Google's own storage client against a GCS emulator; it has not been run against Google Cloud Storage itself in the automated tests. See [ROADMAP.md](ROADMAP.md) for what is planned and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for what is not verified yet.
 
 ## Install
 
@@ -38,6 +38,8 @@ npx influx-to-gcs-parquet \
 GCS uses Application Default Credentials (`gcloud auth application-default login`, a service account on GCE/GKE, or `GOOGLE_APPLICATION_CREDENTIALS`). Pass `--key-file` to use a specific service account key. Use `--out-dir ./export` to write to a local folder instead of GCS.
 
 Run `npx influx-to-gcs-parquet --help` for every option.
+
+To try it without a Google account, point it at a GCS emulator with `--gcs-endpoint` (see [Using a GCS emulator](#using-a-gcs-emulator)).
 
 The InfluxDB user name and password can also be written into the URL (`--url http://reader:secret@localhost:8086`); `INFLUX_USERNAME` wins when both are given. They are never printed in messages.
 
@@ -123,11 +125,13 @@ Long exports meet restarts, overloaded servers and flaky links. What happens:
 | Failure | What the export does |
 | --- | --- |
 | Connection refused, reset or dropped; host name lookup failed | retry |
-| InfluxDB or GCS answers HTTP 408, 429, 500, 502, 503 or 504 | retry (a `Retry-After` header is respected, up to the longest wait) |
+| InfluxDB or GCS answers HTTP 408, 429, 500, 502, 503 or 504 | retry (for InfluxDB a `Retry-After` header is respected, up to the longest wait) |
 | InfluxDB answers `max-concurrent-queries limit exceeded`, `query interrupted`, `engine is closed` | retry |
 | The answer from InfluxDB stops in the middle, also when it ends "cleanly" but InfluxDB had said more was coming | retry |
 | InfluxDB sends nothing for `--timeout` seconds (default 300) | give that request up, retry |
+| An upload to GCS breaks or is refused with a 5xx part way | discard it, retry the window with a new upload |
 | An upload to GCS makes no progress for `--timeout` seconds | give that upload up, retry |
+| An upload arrives at GCS damaged (checksum mismatch; the storage client deletes the object) | retry |
 | Wrong password (401), not allowed (403), wrong URL (404), a query InfluxDB rejects, `query-timeout limit exceeded`, `max-select-point limit exceeded` | stop at once with a message that says what to change |
 | Missing GCS bucket, missing GCS permissions, no Google credentials | stop at once with a message that says what to change |
 | Disk full or another local file error | stop at once |
@@ -140,6 +144,8 @@ Long exports meet restarts, overloaded servers and flaky links. What happens:
 
 In the library these are `retry: { retries, minDelayMs, maxDelayMs }` and `timeoutMs` on `exportToParquet`, and `timeoutMs` on `GcsDestination`. Errors are `InfluxError` (with `kind`: `network`, `timeout`, `http`, `query` or `protocol`, plus `status` and `retryable`) and `DestinationError` (`status`, `retryable`, and the original error as `cause`). `withRetry`, `isRetryable` and `backoffDelay` are exported for custom destinations and callers of `InfluxClient`; `InfluxClient.queryAll` and the calls built on it retry by themselves, the streaming `querySeries` / `selectWindow` do not. A custom `Destination` can mark its own errors with a boolean `retryable`, and may implement the optional `remove(path)`.
 
+**One layer of retries.** Google's storage client has retries of its own. `GcsDestination` turns them off, because every step is already retried here, where each try is reported and `--retries` decides how many there are; left on, the two would multiply (and `--retries 0` would not mean none). If you want the client's retries back, pass `storageOptions: { retryOptions: { autoRetry: true } }`, or your own `storage`, to `GcsDestination`.
+
 To cancel a run, abort the `signal` in `influx`: the export stops at once, also in the middle of a wait, and is not retried.
 
 ## How it reads
@@ -151,6 +157,24 @@ SELECT * FROM "measurement" WHERE time >= <start> AND time < <end> GROUP BY *
 ```
 
 with `chunked=true`, so InfluxDB streams the answer. The schema comes from `SHOW FIELD KEYS` and `SHOW TAG KEYS`. A measurement with a type conflict or a cast is read with every field named instead of `*` (`SELECT "a"::float, "value"::float, "value"::integer … GROUP BY *`); statements longer than 2,000 characters are sent in a POST body rather than the URL. By default the export stops at the last *finished* window, so a file is never written for a period that is still receiving points.
+
+## Using a GCS emulator
+
+`--gcs-endpoint <url>` (or the `STORAGE_EMULATOR_HOST` environment variable, or `endpoint` on `GcsDestination`) sends everything to a server that speaks the Cloud Storage JSON API instead of to Google. No Google credentials are looked up or sent. With [fake-gcs-server](https://github.com/fsouza/fake-gcs-server):
+
+```sh
+docker run -d -p 4443:4443 fsouza/fake-gcs-server -scheme http -backend memory -external-url http://127.0.0.1:4443
+curl -X POST 'http://127.0.0.1:4443/storage/v1/b?project=test' -H 'content-type: application/json' -d '{"name":"test-bucket"}'
+
+npx influx-to-gcs-parquet --url http://localhost:8086 --database telegraf \
+  --bucket test-bucket --gcs-endpoint http://127.0.0.1:4443
+```
+
+```ts
+new GcsDestination({ bucket: 'test-bucket', endpoint: 'http://127.0.0.1:4443' })
+```
+
+`-external-url` matters: it is the address the emulator tells clients to send upload data to. One difference from Google to know: fake-gcs-server stores Parquet objects with the content type `application/octet-stream`, because it does not read the header in which the storage client names the type; the files themselves are the same.
 
 ## Limits to know
 
@@ -184,6 +208,21 @@ INFLUX_TEST_URL=http://127.0.0.1:8086 npm run test:integration
 ```
 
 Each run creates its own `i2p_*` databases and drops them at the end. Set `INFLUX_TEST_USERNAME` / `INFLUX_TEST_PASSWORD` for a server with authentication (the user must be allowed to create databases), and `INFLUX_TEST_REQUIRED=1` to fail instead of skip when the server cannot be reached. GitHub Actions runs them against `influxdb:1.8` and `influxdb:1.7`.
+
+### Tests of the Cloud Storage side
+
+The GCS destination is tested through the real `@google-cloud/storage` client over HTTP, never with credentials:
+
+- `npm test` runs it against a small in-memory GCS (`test/mock-gcs.ts`), including what an emulator cannot be told to do: refusals (401, 403), overload answers (429, 5xx), uploads that break, stall or arrive damaged.
+- `test/integration/gcs-emulator.test.ts` runs the same round-trip checks (`test/gcs-suite.ts`) against fake-gcs-server, plus the command line and, when an InfluxDB is reachable too, an export from the real InfluxDB into the emulator. It skips itself unless `GCS_TEST_ENDPOINT` points at a reachable emulator:
+
+```sh
+docker run -d -p 4443:4443 fsouza/fake-gcs-server -scheme http -backend memory -external-url http://127.0.0.1:4443
+npm run build
+GCS_TEST_ENDPOINT=http://127.0.0.1:4443 npm run test:integration
+```
+
+Each test creates its own bucket. `GCS_TEST_REQUIRED=1` fails instead of skipping when the emulator cannot be reached. GitHub Actions starts the emulator in the integration job, next to InfluxDB.
 
 ## License
 

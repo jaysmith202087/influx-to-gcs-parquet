@@ -5,7 +5,9 @@ Things found but not yet fixed, and things not yet verified. Remove an entry whe
 ## Not yet verified against a real server
 
 - **Servers with authentication enabled** are only covered by the simulated server; the CI containers run without auth. The integration tests accept `INFLUX_TEST_USERNAME` / `INFLUX_TEST_PASSWORD`. (Day 9)
-- **Google Cloud Storage failures** (broken and stalled uploads, 403/404, missing credentials) are only covered by a stand-in for the storage client. How the real client reports them, and whether its own built-in retries get in the way, is to be checked against the emulator. (Day 6)
+- **Google Cloud Storage itself.** The GCS side is tested through the real storage client, against fake-gcs-server and against an in-memory server written from Google's API documentation; no automated test talks to Google. Not seen against the real service: the exact wording of its 401/403/404 answers (the messages here are built from the HTTP status, so they should hold), sign-in with real credentials, and whether a project id is needed for some credential types (if so, the message says to pass `--project`). Worth one manual run against a real bucket before 0.1 is published. (Day 7)
+- **Content type of Parquet objects.** The storage client names it in the `X-Upload-Content-Type` header, which Google documents and the in-memory server honours; fake-gcs-server ignores it and stores `application/octet-stream`, so the emulator test cannot check it.
+- **`Retry-After` from GCS** is not read (it is for InfluxDB); a 429 from GCS is retried with the normal backoff.
 - **InfluxDB's passing errors** (`max-concurrent-queries limit exceeded`, `query interrupted`, `engine is closed`) and its limit errors (`query-timeout limit exceeded`, `max-select-point limit exceeded`) are recognised by their wording in the 1.8 source; they were not provoked on a real server, because the CI containers run with the default configuration. HTTP 401/403 from a real server likewise (Day 9).
 - **InfluxDB older than 1.7**, Enterprise and 1.x-compatible servers. CI covers 1.8.10 and 1.7.11. (Day 8)
 
@@ -29,4 +31,4 @@ Things found but not yet fixed, and things not yet verified. Remove an entry whe
 
 ## Development environment
 
-- A real InfluxDB cannot be run in the scheduled build workspace (no Docker daemon, downloads blocked), so the integration tests only run in GitHub Actions. Work that needs them goes to a `day-NN-<slug>` branch first; CI runs on those branches.
+- A real InfluxDB and the GCS emulator cannot be run in the scheduled build workspace (no Docker daemon, downloads blocked), so the integration tests only run in GitHub Actions. The emulator image in CI is pinned by digest (`latest` as of 19 Dec 2026); move it on purpose now and then. Work that needs them goes to a `day-NN-<slug>` branch first; CI runs on those branches.
