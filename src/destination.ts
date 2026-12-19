@@ -2,7 +2,7 @@ import { createWriteStream, type WriteStream } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Writable } from 'node:stream'
-import { DEFAULT_TIMEOUT_MS, describeNetworkError, httpStatus, isAbort, isRetryable, validateTimeout } from './retry.js'
+import { DEFAULT_TIMEOUT_MS, describeNetworkError, httpStatus, isAbort, isRetryable, isRetryableStatus, validateTimeout } from './retry.js'
 
 /** An open object being written. Nothing is visible until close() resolves. */
 export interface ObjectSink {
@@ -130,12 +130,54 @@ export interface GcsDestinationOptions {
    * (5 minutes).
    */
   timeoutMs?: number
+  /**
+   * Base URL of a server that speaks the Cloud Storage JSON API instead of
+   * Google's, such as an emulator (`http://localhost:4443` for
+   * fake-gcs-server). Defaults to the STORAGE_EMULATOR_HOST environment
+   * variable. With an endpoint set, no Google credentials are looked up or
+   * sent unless `storageOptions` names some.
+   */
+  endpoint?: string
+}
+
+/** Downloads fail with Google's whole JSON error document as the message; take its sentence. */
+function googleMessage(raw: string): string {
+  if (!raw.startsWith('{')) return raw
+  try {
+    const message = (JSON.parse(raw) as { error?: { message?: unknown } }).error?.message
+    return typeof message === 'string' && message ? message : raw
+  } catch {
+    return raw
+  }
+}
+
+/** storageOptions keys that mean "sign in with this". */
+const CREDENTIAL_OPTIONS = ['keyFilename', 'keyFile', 'credentials', 'authClient', 'apiKey', 'useAuthWithCustomEndpoint']
+
+/**
+ * What @google-cloud/storage says when an upload breaks after it has
+ * started. It comes as a plain Error with the HTTP status or the network
+ * error code only in the text:
+ *   "Retry limit exceeded - status: 503 - …"
+ *   "Retry limit exceeded - request to … failed, reason: read ECONNRESET - code: ECONNRESET"
+ */
+function brokenUpload(message: string): { status?: number; code?: string } | undefined {
+  if (!/^Retry (?:total time )?limit exceeded\b/.test(message)) return undefined
+  const status = /(?:^| - )status: (\d{3})\b/.exec(message)
+  const code = /(?:^| - )code: ([A-Z][A-Z0-9_]+)\b/.exec(message) ?? /\b(E[A-Z]{3,}|UND_ERR_[A-Z_]+)\b/.exec(message)
+  return { ...(status ? { status: Number(status[1]) } : {}), ...(code ? { code: code[1]! } : {}) }
 }
 
 /**
  * Google Cloud Storage. Uploads are resumable and streamed; an object only
  * appears in the bucket once its upload completes, so readers never see a
- * partial Parquet file.
+ * partial Parquet file. The storage client checks each finished upload
+ * against a CRC32C checksum of what was sent.
+ *
+ * The storage client's own retries are turned off (unless you pass your own
+ * `storage` or `storageOptions.retryOptions`): `exportToParquet` retries
+ * every step itself, reports each try and honours its `retry` settings,
+ * and two layers of retries would multiply.
  *
  * Failures come out as DestinationError: a missing bucket, missing
  * permissions and missing credentials say so in plain words; dropped
@@ -151,9 +193,21 @@ export class GcsDestination implements Destination {
   private bucket() {
     this.bucketHandle ??= (async () => {
       const { Storage } = await import('@google-cloud/storage')
-      const storage =
-        (this.options.storage as import('@google-cloud/storage').Storage | undefined) ??
-        new Storage(this.options.storageOptions)
+      let storage = this.options.storage as import('@google-cloud/storage').Storage | undefined
+      if (!storage) {
+        const given = this.options.storageOptions ?? {}
+        const endpoint = this.options.endpoint ?? (given.apiEndpoint === undefined ? process.env.STORAGE_EMULATOR_HOST : undefined)
+        const anonymous = endpoint && !CREDENTIAL_OPTIONS.some((key) => given[key] !== undefined)
+        storage = new Storage({
+          retryOptions: { autoRetry: false },
+          ...(endpoint ? { apiEndpoint: endpoint, projectId: 'none' } : {}),
+          // The client signs every request but resumable uploads even for a
+          // custom endpoint. An API key is the one way to sign in that
+          // looks nothing up; emulators ignore the header it adds.
+          ...(anonymous ? { apiKey: 'none' } : {}),
+          ...given,
+        } as ConstructorParameters<typeof Storage>[0])
+      }
       return storage.bucket(this.options.bucket)
     })()
     return this.bucketHandle
@@ -168,15 +222,29 @@ export class GcsDestination implements Destination {
     if (err instanceof DestinationError || isAbort(err)) return err as Error
     const { bucket } = this.options
     const target = this.describe(path)
-    const status = httpStatus(err)
-    const raw = err instanceof Error ? err.message : String(err)
-    const said = raw.replace(/\s+/g, ' ').trim().slice(0, 300)
+    // Not everything the client throws is an Error: a refusal in the middle
+    // of an upload arrives as Google's bare { code, message } object.
+    const raw =
+      err instanceof Error
+        ? err.message
+        : typeof (err as { message?: unknown } | null)?.message === 'string'
+          ? (err as { message: string }).message
+          : String(err)
+    const broken = brokenUpload(raw)
+    const status = httpStatus(err) ?? broken?.status
+    const said = googleMessage(raw).replace(/\s+/g, ' ').trim().slice(0, 300)
     if (/could not load the default credentials|could not refresh access token|invalid_grant|no such file.*key|ENOENT.*\.json/i.test(raw)) {
       return new DestinationError(
         `no usable Google credentials for ${target}: ${said}. ` +
           'Run "gcloud auth application-default login", set GOOGLE_APPLICATION_CREDENTIALS, or pass --key-file.',
         { status, cause: err },
       )
+    }
+    if (/unable to detect a project id/i.test(raw)) {
+      return new DestinationError(`Google Cloud project unknown for ${target}: ${said}. Pass --project (projectId) or set GOOGLE_CLOUD_PROJECT.`, {
+        status,
+        cause: err,
+      })
     }
     if (status === 401) {
       return new DestinationError(
@@ -202,9 +270,22 @@ export class GcsDestination implements Destination {
     if (status !== undefined) {
       return new DestinationError(`Google Cloud Storage HTTP ${status} on ${action} of ${target}: ${said}`, {
         status,
-        retryable: isRetryable(err),
+        retryable: isRetryableStatus(status),
         cause: err,
       })
+    }
+    // An upload that broke after it started: nothing of it is visible in the
+    // bucket, and the whole window is written again.
+    if (broken) {
+      const code = broken.code ? { code: broken.code } : err
+      return new DestinationError(`lost the connection to Google Cloud Storage on ${action} of ${target}: ${describeNetworkError(code)}`, {
+        retryable: true,
+        cause: err,
+      })
+    }
+    // The client found that what arrived is not what was sent, and deleted it.
+    if ((err as { code?: unknown } | null)?.code === 'FILE_NO_UPLOAD') {
+      return new DestinationError(`upload of ${target} arrived damaged (checksum mismatch) and was deleted: ${said}`, { retryable: true, cause: err })
     }
     const retryable = isRetryable(err)
     return new DestinationError(

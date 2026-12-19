@@ -201,7 +201,9 @@ export async function startMockInflux(
           // A point with nothing to show in the selected columns is left out.
           if (p.time < lo || p.time >= hi || !visible(p)) continue
           const key = JSON.stringify(m.tagKeys.map((k) => p.tags[k] ?? ''))
-          groups.set(key, [...(groups.get(key) ?? []), p])
+          const group = groups.get(key)
+          if (group) group.push(p)
+          else groups.set(key, [p])
         }
         if (groups.size === 0) emit(undefined)
         for (const points of groups.values()) {

@@ -24,7 +24,9 @@ jobs:
       - run: npm pack --dry-run
 
   # Round trip against a real InfluxDB 1.x: write line protocol, export, read
-  # the Parquet back and compare every value.
+  # the Parquet back and compare every value. The same job runs the Google
+  # Cloud Storage checks against an emulator (fake-gcs-server), through the
+  # real storage client, and one export from the real InfluxDB into it.
   integration:
     runs-on: ubuntu-latest
     strategy:
@@ -39,6 +41,8 @@ jobs:
     env:
       INFLUX_TEST_URL: http://127.0.0.1:8086
       INFLUX_TEST_REQUIRED: '1'
+      GCS_TEST_ENDPOINT: http://127.0.0.1:4443
+      GCS_TEST_REQUIRED: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,4 +59,23 @@ jobs:
           done
           echo "InfluxDB did not start" >&2
           exit 1
+      # Not a service container: those cannot be given command-line options,
+      # and the emulator serves HTTPS unless told otherwise.
+      - name: Start the GCS emulator
+        run: |
+          docker run -d --name gcs -p 4443:4443 fsouza/fake-gcs-server:latest \
+            -scheme http -port 4443 -backend memory -external-url http://127.0.0.1:4443
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:4443/storage/v1/b?project=test"; then
+              docker image inspect fsouza/fake-gcs-server:latest --format 'fake-gcs-server image {{index .RepoDigests 0}}'
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "The GCS emulator did not start" >&2
+          docker logs gcs >&2
+          exit 1
       - run: npm run test:integration
+      - name: GCS emulator log
+        if: failure()
+        run: docker logs gcs 2>&1 | tail -n 300

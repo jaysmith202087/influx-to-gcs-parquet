@@ -41,6 +41,9 @@ Output:
   --bucket <name>          GCS bucket (uses Application Default Credentials)
   --key-file <path>        Service account key file for GCS
   --project <id>           GCP project id
+  --gcs-endpoint <url>     Talk to a GCS emulator or other server with the same
+                           API instead of Google, without credentials (or
+                           STORAGE_EMULATOR_HOST), e.g. http://localhost:4443
   --out-dir <path>         Write to a local folder instead of GCS
   --prefix <path>          Folder inside the bucket or out-dir
   --timestamp-unit <unit>  nanos | micros | millis (default nanos)
@@ -89,6 +92,7 @@ async function main() {
       bucket: { type: 'string' },
       'key-file': { type: 'string' },
       project: { type: 'string' },
+      'gcs-endpoint': { type: 'string' },
       'out-dir': { type: 'string' },
       prefix: { type: 'string' },
       'timestamp-unit': { type: 'string' },
@@ -126,6 +130,7 @@ async function main() {
     destination = new GcsDestination({
       bucket: values.bucket,
       timeoutMs,
+      endpoint: values['gcs-endpoint'],
       storageOptions: {
         ...(values['key-file'] ? { keyFilename: values['key-file'] } : {}),
         ...(values.project ? { projectId: values.project } : {}),
