@@ -3,6 +3,8 @@ on:
   push:
     branches: [main, 'day-**']
   pull_request:
+  # The release workflow runs all of this before it publishes.
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -22,6 +24,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm pack --dry-run
+      # The tarball, installed into an empty project and used from there.
+      - run: npm run test:pack
+      - run: npm run release:check
 
   # Round trip against a real InfluxDB 1.x: write line protocol, export, read
   # the Parquet back and compare every value. The same job runs the Google
