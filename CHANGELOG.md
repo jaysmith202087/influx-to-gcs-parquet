@@ -4,7 +4,18 @@ All notable changes to this package. Dates are America/New_York.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.0
+
+The first version published to npm (prepared on 2026-12-20). Nothing was published before it, so "Changed" and "Fixed" below describe development since the first working version of 13 Dec 2026.
+
 ### Added
+- **Release workflow** (`.github/workflows/release.yml`): creating a GitHub release `v<version>` runs the whole CI (unit tests on Node 22 and 24, real InfluxDB 1.8 and 1.7, the GCS emulator, the packed-package test) and then publishes to npm with a provenance statement, through npm trusted publishing or an `NPM_TOKEN` secret. Pre-release versions (`1.2.3-beta.1`) go to the `next` dist-tag. Run by hand from the Actions tab it does everything except publish (`npm publish --dry-run`). Steps are in [RELEASING.md](RELEASING.md). (Day 7)
+- **`--version`** on the command line and `VERSION` in the library. Every Parquet file now names the version that wrote it: `created_by` is `influx-to-gcs-parquet version <version>` (it was the bare name). (Day 7)
+- **Tests of the package as published** (`npm run test:pack`, 6 tests, run in CI and before a release): `npm pack`, install the tarball into an empty project, then check its contents, import it, compile a TypeScript file against its types, and run the installed command (`--version`, `--help`, an export with integers beyond 2^53 read back from the Parquet). (Day 7)
+- `npm run release:check` (`scripts/release-check.mjs`): the version is well-formed and the same in `package-lock.json`, the changelog has a section for it, the tag matches, the version is not on npm yet; prints the changelog section to paste into the GitHub release. (Day 7)
+- The package now ships `CHANGELOG.md`, and its source maps contain the TypeScript sources (`src/` is not shipped, so the maps pointed at files that were not there). `package.json` gained `homepage`, `bugs` and `publishConfig` (`access: public`, `provenance: true` — a publish from a laptop is refused by npm; releases come from the workflow). `npm pack` builds first (`prepack`), so a tarball is never older than the sources. (Day 7)
 - **Google Cloud Storage tested through the real storage client.** The GCS destination is now exercised with `@google-cloud/storage` itself over HTTP instead of a stand-in for it: against the fake-gcs-server emulator in the CI integration job (`test/integration/gcs-emulator.test.ts`, 13 tests: round trip with exact values, resume from the checkpoint in the bucket, overwriting, a multi-megabyte upload, prefixes and awkward names, a missing bucket, an abandoned upload, connections cut at the start and in the middle of an upload, the command line, and one export from the real InfluxDB into the emulator), and against a small in-memory GCS in every `npm test` (`test/gcs-real-client.test.ts`, 25 tests: the same checks plus 401/403/429/5xx answers, stalled and damaged uploads). The shared checks are in `test/gcs-suite.ts`, the in-memory server in `test/mock-gcs.ts`. No credentials anywhere. (Day 6)
 - **`--gcs-endpoint <url>`** (`endpoint` on `GcsDestination`; the `STORAGE_EMULATOR_HOST` environment variable is used when neither is given): talk to a GCS emulator or another server with the same API. No Google credentials are looked up or sent in that mode. No new dependency. (Day 6)
 - An upload that arrives damaged (the storage client compares CRC32C checksums and deletes the object) is reported as such and retried. (Day 6)
@@ -23,6 +34,7 @@ All notable changes to this package. Dates are America/New_York.
 - `InfluxClient.retentionPolicyExists()`.
 - `InfluxClient.databaseExists()`.
 - `npm run test:integration`; CI also runs `npm pack --dry-run` and builds pushes to `day-**` branches.
+- First working version: streaming InfluxQL client (chunked `/query`), Parquet writer (hyparquet-writer, Snappy), GCS and local destinations, per-measurement checkpoints, CLI, tests against a simulated InfluxDB. (Day 1)
 
 ### Changed
 - **The storage client's own retries are turned off** in `GcsDestination` (unless you pass your own `storage` or `storageOptions.retryOptions`). They ran underneath this package's retries for checkpoint reads and deletes: unreported, not governed by `--retries`, and multiplying the number of tries. Every step is still retried, by the one layer that reports it. (Day 6)
@@ -47,7 +59,3 @@ All notable changes to this package. Dates are America/New_York.
 
 ### Dependencies
 - No new runtime or development dependencies.
-
-## 0.1.0 — 2026-12-13
-
-- First working version: streaming InfluxQL client (chunked `/query`), Parquet writer (hyparquet-writer, Snappy), GCS and local destinations, per-measurement checkpoints, CLI, tests against a simulated InfluxDB. (Day 1)

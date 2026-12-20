@@ -37,7 +37,7 @@ npx influx-to-gcs-parquet \
 
 GCS uses Application Default Credentials (`gcloud auth application-default login`, a service account on GCE/GKE, or `GOOGLE_APPLICATION_CREDENTIALS`). Pass `--key-file` to use a specific service account key. Use `--out-dir ./export` to write to a local folder instead of GCS.
 
-Run `npx influx-to-gcs-parquet --help` for every option.
+Run `npx influx-to-gcs-parquet --help` for every option and `--version` for the installed version.
 
 To try it without a Google account, point it at a GCS emulator with `--gcs-endpoint` (see [Using a GCS emulator](#using-a-gcs-emulator)).
 
@@ -82,7 +82,7 @@ One file per measurement per time window (default one day), split into numbered 
 | string field | string, nullable |
 | boolean field | BOOLEAN, nullable |
 
-Files are Snappy-compressed.
+Files are Snappy-compressed. Each file names the version of this package that wrote it (`created_by` in the Parquet footer: `influx-to-gcs-parquet version 0.1.0`).
 
 **Names.** Column names are the InfluxDB tag and field names, unchanged, whatever characters they contain. If a field has the same name as a tag, the tag keeps the name and the field column is named `<name>_field`. (InfluxDB itself refuses a tag called `time` and drops a field called `time`, so nothing can clash with the time column.)
 
@@ -223,6 +223,14 @@ GCS_TEST_ENDPOINT=http://127.0.0.1:4443 npm run test:integration
 ```
 
 Each test creates its own bucket. `GCS_TEST_REQUIRED=1` fails instead of skipping when the emulator cannot be reached. GitHub Actions starts the emulator in the integration job, next to InfluxDB.
+
+### Tests of the package as published
+
+`npm run test:pack` runs `npm pack`, installs the tarball into an empty project and uses it from there: the file list, an import, a TypeScript file compiled against the shipped types, and the installed command (`--version`, `--help`, an export read back from Parquet). It needs the npm registry, so it is not part of `npm test`; CI runs it on every push.
+
+### Releasing
+
+A GitHub release named `v<version>` publishes to npm with provenance, after the whole CI has passed on the tagged commit. Steps, one-time setup and what to do when it fails: [RELEASING.md](RELEASING.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
