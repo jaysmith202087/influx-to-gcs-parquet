@@ -1,5 +1,6 @@
 import { ByteWriter, ParquetWriter, type SchemaElement } from 'hyparquet-writer'
 import type { ObjectSink } from './destination.js'
+import { VERSION } from './version.js'
 import { TYPE_PRECEDENCE, quoteIdent, type InfluxFieldType, type InfluxSeries, type MeasurementSchema } from './influx.js'
 
 export type TimestampUnit = 'nanos' | 'micros' | 'millis'
@@ -431,7 +432,7 @@ export class ParquetFile {
       writer: this.bytes,
       schema,
       codec: 'SNAPPY',
-      createdBy: 'influx-to-gcs-parquet',
+      createdBy: `influx-to-gcs-parquet version ${VERSION}`,
       kvMetadata: Object.entries(metadata).map(([key, value]) => ({ key, value })),
     })
   }

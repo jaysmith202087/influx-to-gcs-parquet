@@ -8,3 +8,4 @@ export { FieldTypeConflictError, planColumns, planMeasurement, parquetSchema } f
 export type { Column, FieldCast, MeasurementPlan, PlanOptions, TimestampUnit, TypeConflict, TypeConflictMode } from './parquet.js'
 export { backoffDelay, isRetryable, withRetry } from './retry.js'
 export type { RetryInfo, RetryOptions } from './retry.js'
+export { VERSION } from './version.js'

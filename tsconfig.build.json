@@ -1,5 +1,10 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "rootDir": "src" },
+  "compilerOptions": {
+    "rootDir": "src",
+    // src/ is not part of the published package, so the source maps carry the
+    // sources themselves: stack traces and debuggers still show TypeScript.
+    "inlineSources": true
+  },
   "include": ["src"]
 }

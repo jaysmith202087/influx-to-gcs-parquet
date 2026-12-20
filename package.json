@@ -17,6 +17,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -27,7 +28,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run test/integration",
-    "prepublishOnly": "npm run build && npm test"
+    "test:pack": "PACK_TEST=1 vitest run test/pack",
+    "release:check": "node scripts/release-check.mjs",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "keywords": [
     "influxdb",
@@ -46,6 +50,14 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jaysmith202087/influx-to-gcs-parquet.git"
+  },
+  "homepage": "https://github.com/jaysmith202087/influx-to-gcs-parquet#readme",
+  "bugs": {
+    "url": "https://github.com/jaysmith202087/influx-to-gcs-parquet/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@google-cloud/storage": "^9.0.0",

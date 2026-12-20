@@ -4,6 +4,7 @@ import { GcsDestination, LocalDestination, type Destination } from './destinatio
 import { exportToParquet, parseWindow } from './export.js'
 import type { InfluxFieldType } from './influx.js'
 import type { FieldCast, TimestampUnit } from './parquet.js'
+import { VERSION } from './version.js'
 
 const HELP = `influx-to-gcs-parquet — stream InfluxDB 1.x rows to Parquet on Google Cloud Storage
 
@@ -51,6 +52,7 @@ Output:
   --max-rows-per-file <n>  Rows before a new file part starts (default 5000000)
 
   --quiet                  Only print the final summary
+  --version                Print the version of this package
   --help
 `
 
@@ -99,11 +101,16 @@ async function main() {
       'row-group-size': { type: 'string' },
       'max-rows-per-file': { type: 'string' },
       quiet: { type: 'boolean' },
+      version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
     },
   })
   if (values.help) {
     console.log(HELP)
+    return
+  }
+  if (values.version) {
+    console.log(VERSION)
     return
   }
 
