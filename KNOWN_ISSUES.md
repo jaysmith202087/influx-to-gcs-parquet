@@ -11,7 +11,7 @@ Things found but not yet fixed, and things not yet verified. Remove an entry whe
 - **InfluxDB's passing errors** (`max-concurrent-queries limit exceeded`, `query interrupted`, `engine is closed`) and its limit errors (`query-timeout limit exceeded`, `max-select-point limit exceeded`) are recognised by their wording in the 1.8 source; they were not provoked on a real server, because the CI containers run with the default configuration. HTTP 401/403 from a real server likewise (Day 9).
 - **InfluxDB older than 1.7**, Enterprise and 1.x-compatible servers. CI covers 1.8.10 and 1.7.11. (Day 8)
 
-- **The release workflow has not published anything yet.** `.github/workflows/release.yml` is checked as far as it can be without a release: the CI it calls, `npm run test:pack`, `npm run release:check` and a dry run. The real `npm publish --provenance` first runs when the `v0.1.0` release is created. If it fails there, nothing is published and the same version can be released again (RELEASING.md).
+- **The release workflow has not published anything yet.** `.github/workflows/release.yml` is checked as far as it can be without a release: the CI it calls, `npm run test:pack`, `npm run release:check` and a dry run (started by hand on `main` on 20 Dec 2026: CI on Node 22 and 24, InfluxDB 1.8 and 1.7, the emulator, then `npm publish --dry-run`, all green). The real `npm publish --provenance` first runs when the `v0.1.0` release is created. If it fails there, nothing is published and the same version can be released again (RELEASING.md).
 
 ## Known behaviour to improve
 
